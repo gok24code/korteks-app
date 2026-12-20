@@ -1,0 +1,2190 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Korteks</title>
+<style>
+  :root {
+    --bg: #0c0d10;
+    --surface: rgba(20, 22, 28, 0.78);
+    --surface-strong: rgba(24, 26, 33, 0.90);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-soft: rgba(255, 255, 255, 0.06);
+    --ink: #f2f3f5;
+    --muted: rgba(242, 243, 245, 0.56);
+    --dim: rgba(242, 243, 245, 0.34);
+    --accent: #e5a93c;
+    --accent-soft: rgba(229, 169, 60, 0.16);
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+    --shadow: 0 18px 48px rgba(0, 0, 0, 0.38);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.28s ease, color 0.28s ease;
+  }
+
+  canvas { display: block; width: 100%; height: 100%; cursor: default; }
+  canvas.dragging { cursor: grabbing; }
+  canvas.hovering { cursor: pointer; }
+
+  /* Soft Apple-style unified top drag bar */
+  .titlebar {
+    position: fixed; top: 0; left: 0; right: 0; height: 48px; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px 0 84px;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 92%, transparent), transparent);
+    user-select: none; -webkit-user-select: none;
+    cursor: grab;
+  }
+  .titlebar:active { cursor: grabbing; }
+
+  .hud-title {
+    font-size: 13px; font-weight: 600; letter-spacing: -0.01em;
+    color: var(--ink); display: flex; align-items: center; gap: 8px;
+    pointer-events: none;
+  }
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px var(--accent-soft);
+  }
+  .status-dot.offline { background: var(--dim); box-shadow: none; }
+
+  .hud-controls {
+    display: flex; align-items: center; gap: 6px; cursor: default;
+  }
+  .ctrl-search {
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+    color: var(--ink); font-family: var(--sans); font-size: 12px;
+    padding: 5px 12px; width: 132px; border-radius: 999px; outline: none;
+    backdrop-filter: blur(22px) saturate(150%);
+    transition: all 0.2s ease;
+  }
+  .ctrl-search::placeholder { color: var(--dim); }
+  .ctrl-search:focus { border-color: var(--accent); width: 156px; }
+
+  .ctrl-btn {
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+    color: var(--muted); font-family: var(--sans); font-size: 11.5px; font-weight: 500;
+    padding: 5px 11px; border-radius: 999px; cursor: pointer;
+    backdrop-filter: blur(22px) saturate(150%);
+    transition: all 0.18s ease;
+  }
+  .ctrl-btn:hover { color: var(--ink); border-color: var(--border); }
+  .ctrl-btn.active {
+    color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--accent-soft);
+  }
+
+  /* Subtle floating stats chip */
+  .hud-meta {
+    position: fixed; top: 52px; left: 20px; z-index: 10;
+    font-size: 11px; color: var(--muted); pointer-events: none;
+    background: var(--surface); border: 1px solid var(--border-soft);
+    backdrop-filter: blur(20px); border-radius: 999px;
+    padding: 4px 11px;
+  }
+  .hud-meta b { color: var(--ink); font-weight: 600; }
+
+  /* Bottom-left soft filter capsules */
+  .hud-filters {
+    position: fixed; bottom: 16px; left: 20px; z-index: 10;
+    display: flex; align-items: center; gap: 3px;
+    background: var(--surface); border: 1px solid var(--border-soft);
+    backdrop-filter: blur(24px) saturate(160%);
+    padding: 4px; border-radius: 999px;
+  }
+  .flt {
+    background: transparent; border: none; border-radius: 999px;
+    color: var(--muted); font-family: var(--sans); font-size: 11px; font-weight: 500;
+    padding: 4px 10px; cursor: pointer; transition: all 0.16s ease;
+  }
+  .flt:hover { color: var(--ink); }
+  .flt.active { background: var(--accent-soft); color: var(--accent); }
+
+  .hud-hint {
+    position: fixed; bottom: 22px; right: 20px; z-index: 8;
+    font-size: 10.5px; color: var(--dim); pointer-events: none;
+  }
+  @media (max-width: 860px) { .hud-hint { display: none; } }
+
+  /* Soft Apple-style Voice + agy Command Dock */
+  .cmd-dock {
+    position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%);
+    width: min(640px, calc(100% - 40px));
+    z-index: 16; display: flex; flex-direction: column; gap: 8px;
+  }
+  .agent-log {
+    display: none; max-height: 280px; overflow-y: auto;
+    background: var(--surface-strong);
+    border: 1px solid var(--border);
+    border-radius: 16px; box-shadow: var(--shadow);
+    backdrop-filter: blur(28px) saturate(160%);
+    padding: 14px 16px;
+    font-family: var(--sans); font-size: 12.5px; line-height: 1.58;
+    color: var(--ink); word-break: break-word;
+  }
+  .agent-log.open { display: block; }
+  .agent-md p { margin: 0 0 8px; }
+  .agent-md p:last-child { margin-bottom: 0; }
+  .agent-md h1, .agent-md h2, .agent-md h3 {
+    font-weight: 600; color: var(--ink); margin: 10px 0 6px; letter-spacing: -0.01em;
+  }
+  .agent-md h1 { font-size: 14.5px; }
+  .agent-md h2 { font-size: 13.5px; }
+  .agent-md h3 { font-size: 12.5px; color: var(--accent); }
+  .agent-md strong { font-weight: 700; color: var(--ink); }
+  .agent-md em { font-style: italic; opacity: 0.92; }
+  .agent-md ul { margin: 4px 0 8px 18px; padding: 0; }
+  .agent-md li { margin-bottom: 4px; }
+  .agent-md code {
+    font-family: var(--mono); font-size: 11px;
+    background: rgba(128,128,128,0.16); padding: 1px 5px; border-radius: 5px;
+  }
+  .agent-md pre {
+    margin: 8px 0; padding: 10px 12px; border-radius: 10px;
+    background: rgba(0,0,0,0.32); border: 1px solid var(--border-soft);
+    overflow-x: auto; font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  }
+  .agent-md pre code { background: transparent; padding: 0; }
+  .agent-trace {
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+    font-family: var(--mono); font-size: 10px; line-height: 1.45;
+    color: var(--dim); white-space: pre-wrap;
+  }
+  .perm-card {
+    display: none;
+    background: var(--surface-strong);
+    border: 1px solid rgba(229, 169, 60, 0.55);
+    border-radius: 16px; box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+    backdrop-filter: blur(28px) saturate(160%);
+    padding: 14px 16px;
+  }
+  .perm-card.open { display: block; }
+  .perm-title { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 4px; }
+  .perm-detail {
+    font-family: var(--mono); font-size: 11px; color: var(--ink);
+    background: rgba(128,128,128,0.12); border-radius: 8px;
+    padding: 7px 10px; margin: 6px 0 10px; white-space: pre-wrap; word-break: break-word;
+  }
+  .perm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .perm-btn {
+    border: 1px solid var(--border); background: rgba(128,128,128,0.12);
+    color: var(--ink); font-family: var(--sans); font-size: 11.5px; font-weight: 500;
+    padding: 6px 12px; border-radius: 9px; cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .perm-btn.allow { background: var(--accent-soft); border-color: rgba(229,169,60,0.45); color: var(--accent); }
+  .perm-btn.allow:hover { background: var(--accent); color: #0b0c0f; font-weight: 600; }
+  .perm-btn.deny { color: #f87171; border-color: rgba(248,113,113,0.35); }
+  .perm-btn.deny:hover { background: rgba(248,113,113,0.18); }
+  .agent-log-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 8px; margin-bottom: 8px;
+    border-bottom: 1px solid var(--border-soft);
+    font-family: var(--sans); font-size: 11px; font-weight: 600; color: var(--accent);
+  }
+  .turn-user {
+    margin: 10px 0 6px; padding: 6px 10px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--ink); font-size: 12px; font-weight: 500;
+  }
+  .turn-user:first-child { margin-top: 0; }
+  .turn-assistant { padding: 2px 2px 8px; border-bottom: 1px solid var(--border-soft); }
+  .turn-assistant:last-child { border-bottom: none; padding-bottom: 0; }
+  .agent-log-actions { display: flex; align-items: center; gap: 10px; }
+  .cmd-bar {
+    display: flex; align-items: center; gap: 6px;
+    background: var(--surface-strong);
+    border: 1px solid var(--border);
+    border-radius: 16px; box-shadow: var(--shadow);
+    backdrop-filter: blur(28px) saturate(160%);
+    padding: 7px 9px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .cmd-bar.listening {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+  }
+  .cmd-btn {
+    background: rgba(128, 128, 128, 0.12);
+    border: 1px solid transparent;
+    color: var(--ink); font-family: var(--sans); font-size: 11.5px; font-weight: 500;
+    padding: 6px 11px; border-radius: 10px; cursor: pointer; white-space: nowrap;
+    transition: all 0.16s ease;
+  }
+  .cmd-btn:hover { background: rgba(128, 128, 128, 0.22); }
+  .cmd-btn.active {
+    color: #0b0c0f; background: var(--accent); font-weight: 600;
+  }
+  .cmd-btn.run {
+    background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  }
+  .cmd-btn.run:hover { background: var(--accent); color: #0b0c0f; }
+  .cmd-btn.stop { background: rgba(248, 113, 113, 0.2); color: #f87171; }
+  .cmd-input {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: var(--ink); font-family: var(--sans); font-size: 13px;
+    padding: 5px 6px; min-width: 100px;
+  }
+  .cmd-input::placeholder { color: var(--dim); }
+  .cmd-dir { max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
+
+  .dir-wrap { position: relative; }
+  .dir-menu {
+    display: none; position: absolute; bottom: calc(100% + 10px); right: 0;
+    min-width: 224px; border-radius: 14px;
+    background: var(--surface-strong); border: 1px solid var(--border);
+    box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(160%);
+    padding: 6px; z-index: 30;
+  }
+  .dir-menu.open { display: block; }
+  .dir-menu-label {
+    font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
+    color: var(--dim); padding: 5px 10px 3px;
+  }
+  .dir-item {
+    display: block; width: 100%; text-align: left;
+    background: transparent; border: none; border-radius: 8px;
+    color: var(--ink); font-family: var(--sans); font-size: 12px;
+    padding: 7px 10px; cursor: pointer;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dir-item:hover { background: var(--accent-soft); color: var(--accent); }
+  .dir-sep { height: 1px; background: var(--border-soft); margin: 4px 6px; }
+
+  /* Right Inspector / Settings / History / Code Editor / Live Diff Drawers */
+  .inspector, .settings-panel, .history-panel, .editor-panel, .live-panel {
+    position: fixed; right: 20px; top: 62px; bottom: 124px; width: 326px;
+    background: var(--surface-strong);
+    border: 1px solid var(--border);
+    border-radius: 18px; box-shadow: var(--shadow);
+    backdrop-filter: blur(30px) saturate(170%);
+    padding: 18px; display: flex; flex-direction: column;
+    transform: translateX(720px); opacity: 0; pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    z-index: 18;
+  }
+  .editor-panel { width: min(680px, calc(100% - 40px)); }
+  .live-panel { width: min(560px, calc(100% - 40px)); }
+  .inspector.open, .settings-panel.open, .history-panel.open, .editor-panel.open, .live-panel.open {
+    transform: translateX(0); opacity: 1; pointer-events: auto;
+  }
+  .ed-split {
+    flex: 1; display: flex; gap: 10px; min-height: 0;
+  }
+  .ed-tree {
+    width: 176px; flex-shrink: 0; overflow-y: auto;
+    border: 1px solid var(--border-soft); border-radius: 12px;
+    background: rgba(128,128,128,0.05); padding: 6px;
+    display: flex; flex-direction: column; gap: 1px;
+  }
+  .tree-dir {
+    font-family: var(--sans); font-size: 11px; font-weight: 600;
+    color: var(--muted); padding: 4px 6px; border-radius: 6px;
+    cursor: pointer; user-select: none; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-dir:hover { color: var(--ink); background: rgba(128,128,128,0.10); }
+  .tree-file {
+    font-family: var(--mono); font-size: 10.5px; color: var(--ink);
+    padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    border: none; background: transparent; text-align: left;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-file:hover { background: rgba(128,128,128,0.12); }
+  .tree-file.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .live-tabs {
+    display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 8px;
+  }
+  .live-tab {
+    border: 1px solid var(--border-soft); background: rgba(128,128,128,0.08);
+    color: var(--muted); font-family: var(--mono); font-size: 10.5px;
+    padding: 4px 9px; border-radius: 8px; cursor: pointer;
+  }
+  .live-tab.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .live-code {
+    flex: 1; overflow: auto; border-radius: 12px;
+    border: 1px solid var(--border-soft); background: rgba(0, 0, 0, 0.28);
+    font-family: var(--mono); font-size: 11px; line-height: 1.55;
+    padding: 8px 0; user-select: text;
+  }
+  .live-line {
+    display: flex; padding: 0 12px; white-space: pre;
+  }
+  .live-line.add { background: rgba(74, 222, 128, 0.14); color: #bbf7d0; }
+  .live-line.del { background: rgba(248, 113, 113, 0.14); color: #fecaca; }
+  .live-line.ctx { color: var(--ink); opacity: 0.88; }
+  .live-num {
+    width: 34px; flex-shrink: 0; color: var(--dim);
+    text-align: right; padding-right: 10px; user-select: none;
+  }
+  .live-sig { width: 14px; flex-shrink: 0; opacity: 0.75; user-select: none; }
+  .ed-toolbar {
+    display: flex; align-items: center; gap: 6px; margin: 10px 0 8px;
+  }
+  .ed-select {
+    flex: 1; min-width: 100px;
+    background: rgba(128,128,128,0.10); border: 1px solid var(--border-soft);
+    border-radius: 9px; color: var(--ink); font-family: var(--mono);
+    font-size: 11px; padding: 6px 9px; outline: none;
+  }
+  .ed-wrap {
+    flex: 1; display: flex; overflow: hidden;
+    border-radius: 12px; border: 1px solid var(--border-soft);
+    background: rgba(0, 0, 0, 0.26);
+  }
+  .ed-gutter {
+    width: 38px; padding: 10px 6px; text-align: right;
+    font-family: var(--mono); font-size: 11px; line-height: 1.55;
+    color: var(--dim); background: rgba(128,128,128,0.06);
+    border-right: 1px solid var(--border-soft);
+    overflow: hidden; user-select: none; white-space: pre;
+  }
+  .ed-textarea {
+    flex: 1; border: none; outline: none; resize: none;
+    background: transparent; color: var(--ink);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
+    padding: 10px 12px; tab-size: 2; white-space: pre; overflow: auto;
+  }
+  .ed-status {
+    margin-top: 6px; font-size: 10.5px; color: var(--dim);
+    display: flex; justify-content: space-between;
+  }
+  .hist-tabs {
+    display: flex; gap: 4px; margin: 12px 0 8px;
+    background: rgba(128,128,128,0.10); padding: 3px; border-radius: 10px;
+  }
+  .hist-tab {
+    flex: 1; border: none; background: transparent; color: var(--muted);
+    font-family: var(--sans); font-size: 11.5px; font-weight: 500;
+    padding: 5px 8px; border-radius: 7px; cursor: pointer;
+  }
+  .hist-tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .hist-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .hist-item {
+    border: 1px solid var(--border-soft); background: rgba(128,128,128,0.06);
+    border-radius: 11px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .hist-item-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .hist-title {
+    font-size: 12px; font-weight: 500; color: var(--ink);
+    cursor: pointer; flex: 1; word-break: break-word; line-height: 1.35;
+  }
+  .hist-title:hover { color: var(--accent); }
+  .hist-meta { font-size: 10px; color: var(--dim); }
+  .hist-del {
+    border: none; background: transparent; color: var(--dim);
+    font-size: 10.5px; cursor: pointer; padding: 2px 6px; border-radius: 6px;
+  }
+  .hist-del:hover { color: #f87171; background: rgba(248,113,113,0.14); }
+  .hist-confirm { display: flex; gap: 6px; margin-top: 4px; }
+  .hist-empty { font-size: 11.5px; color: var(--dim); text-align: center; padding: 24px 8px; }
+  .sheet-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border-soft);
+  }
+  .sheet-badge {
+    font-size: 11px; font-weight: 600; color: var(--accent); letter-spacing: 0.02em;
+  }
+  .sheet-close {
+    background: rgba(128, 128, 128, 0.14); border: none; color: var(--muted);
+    width: 24px; height: 24px; border-radius: 50%; cursor: pointer; font-size: 12px;
+  }
+  .sheet-close:hover { color: var(--ink); }
+  .ins-title { margin-top: 12px; font-size: 16px; font-weight: 600; color: var(--ink); }
+  .ins-summary { margin-top: 6px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .ins-use-btn {
+    margin-top: 12px; width: 100%; border-radius: 10px;
+    background: var(--accent-soft); border: none;
+    color: var(--accent); font-family: var(--sans); font-size: 12px; font-weight: 600;
+    padding: 8px 12px; cursor: pointer; transition: all 0.16s ease;
+  }
+  .ins-use-btn:hover { background: var(--accent); color: #0b0c0f; }
+  .ins-links { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 5px; }
+  .ins-chip {
+    border: 1px solid var(--border-soft); background: rgba(128, 128, 128, 0.08);
+    padding: 4px 9px; border-radius: 999px;
+    font-size: 11px; color: var(--muted); cursor: pointer;
+  }
+  .ins-chip:hover { border-color: var(--accent); color: var(--ink); }
+  .ins-body {
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+    font-family: var(--mono); font-size: 10.5px; line-height: 1.6;
+    color: var(--muted); white-space: pre-wrap; overflow-y: auto; flex: 1;
+  }
+
+  /* Settings form layout */
+  .settings-scroll { overflow-y: auto; flex: 1; padding-top: 12px; display: flex; flex-direction: column; gap: 16px; }
+  .s-group-label {
+    font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 8px;
+  }
+  .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .theme-card {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: 10px; cursor: pointer;
+    background: rgba(128, 128, 128, 0.09); border: 1px solid var(--border-soft);
+    color: var(--ink); font-size: 12px; font-weight: 500;
+  }
+  .theme-card.active { border-color: var(--accent); background: var(--accent-soft); }
+  .swatch { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.22); }
+
+  .color-row { display: flex; gap: 8px; }
+  .color-field {
+    flex: 1; display: flex; flex-direction: column; gap: 4px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  .color-field input[type="color"] {
+    width: 100%; height: 28px; border: 1px solid var(--border-soft);
+    border-radius: 8px; background: transparent; cursor: pointer; padding: 2px;
+  }
+
+  .size-row { display: flex; gap: 8px; align-items: center; }
+  .s-input, .s-select {
+    width: 100%; background: rgba(128, 128, 128, 0.10);
+    border: 1px solid var(--border-soft); border-radius: 9px;
+    color: var(--ink); font-family: var(--sans); font-size: 12px;
+    padding: 7px 10px; outline: none;
+  }
+  .s-input:focus, .s-select:focus { border-color: var(--accent); }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .mini-btn {
+    background: rgba(128, 128, 128, 0.12); border: none; border-radius: 8px;
+    color: var(--muted); font-size: 11px; padding: 5px 9px; cursor: pointer;
+  }
+  .mini-btn:hover { color: var(--ink); background: rgba(128, 128, 128, 0.22); }
+  .primary-btn {
+    width: 100%; margin-top: 8px; border-radius: 10px; border: none;
+    background: var(--accent); color: #0b0c0f; font-size: 12px; font-weight: 600;
+    padding: 8px 12px; cursor: pointer;
+  }
+  .s-note { font-size: 10.5px; color: var(--dim); margin-top: 5px; }
+
+  .toast {
+    position: fixed; top: 92px; left: 20px; z-index: 25;
+    background: var(--surface-strong); border: 1px solid var(--border);
+    border-radius: 12px; padding: 8px 13px; font-size: 12px; font-weight: 500;
+    color: var(--ink); box-shadow: var(--shadow); backdrop-filter: blur(22px);
+    opacity: 0; transform: translateY(-6px); transition: all 0.2s ease;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <header class="titlebar" id="titlebar">
+    <div class="hud-title"><span class="status-dot" id="led"></span>Korteks</div>
+    <div class="hud-controls" id="topControls">
+      <input class="ctrl-search" id="searchInput" type="text" placeholder="Ara…" autocomplete="off" />
+      <button class="ctrl-btn active" id="orbitBtn">Orbit</button>
+      <button class="ctrl-btn" id="liveBtn">Canlı</button>
+      <button class="ctrl-btn" id="editorBtn">Kod</button>
+      <button class="ctrl-btn" id="historyBtn">Geçmiş</button>
+      <button class="ctrl-btn" id="settingsBtn">Ayarlar</button>
+    </div>
+  </header>
+
+  <div class="hud-meta" id="metaLine">Yükleniyor…</div>
+
+  <div class="hud-filters" id="filters">
+    <button class="flt active" data-filter="all">Tümü</button>
+    <button class="flt" data-filter="project">Projeler</button>
+    <button class="flt" data-filter="task">Görevler</button>
+    <button class="flt" data-filter="memory">Hafıza</button>
+    <button class="flt" data-filter="skill">Skill</button>
+    <button class="flt" data-filter="rule">Kural</button>
+  </div>
+
+  <div class="hud-hint">Sürükle · Yakınlaştır · Tıkla</div>
+  <div class="toast" id="toast"></div>
+
+  <div class="cmd-dock">
+    <div class="perm-card" id="permCard">
+      <div class="perm-title" id="permTitle">İzin Gerekli</div>
+      <div class="perm-detail" id="permDetail"></div>
+      <div class="perm-actions" id="permActions"></div>
+    </div>
+    <div class="agent-log" id="agentLog">
+      <div class="agent-log-head">
+        <span id="agentLogTitle">Hazır</span>
+        <div class="agent-log-actions">
+          <button class="cmd-btn" id="newSessionBtn" style="padding:3px 9px;font-size:10.5px;">Yeni Oturum</button>
+          <button class="cmd-btn" id="closeLog" style="padding:3px 9px;font-size:10.5px;">Gizle</button>
+        </div>
+      </div>
+      <div class="agent-md" id="agentMdBody"></div>
+      <div class="agent-trace" id="agentLogBody"></div>
+    </div>
+    <div class="cmd-bar" id="cmdBar">
+      <button class="cmd-btn" id="micBtn" title="Türkçe sesli komut">Mic</button>
+      <input class="cmd-input" id="cmdInput" type="text" placeholder="Konuş veya komut yaz…" autocomplete="off" />
+      <div class="dir-wrap">
+        <div class="dir-menu" id="dirMenu"></div>
+        <button class="cmd-btn cmd-dir" id="dirBtn" title="Proje veya klasör seç">Klasör</button>
+      </div>
+      <button class="cmd-btn" id="modeBtn" title="Plan: salt okunur | Build: sandbox düzenleme">Plan</button>
+      <button class="cmd-btn" id="logBtn">Log</button>
+      <button class="cmd-btn run" id="runBtn">Çalıştır</button>
+    </div>
+  </div>
+
+  <aside class="inspector" id="inspector">
+    <div class="sheet-head">
+      <span class="sheet-badge" id="insKind">Düğüm</span>
+      <button class="sheet-close" id="closeInspector">✕</button>
+    </div>
+    <div class="ins-title" id="insTitle">—</div>
+    <div class="ins-summary" id="insSummary"></div>
+    <button class="ins-use-btn" id="insUseBtn" style="display:none;">Aktif Proje Yap</button>
+    <div class="ins-links" id="insLinks"></div>
+    <div class="ins-body" id="insBody"></div>
+  </aside>
+
+  <aside class="live-panel" id="livePanel">
+    <div class="sheet-head">
+      <span class="sheet-badge" id="liveHeader">Canlı AI Kod İzleyici (Salt Okunur)</span>
+      <button class="sheet-close" id="closeLive">✕</button>
+    </div>
+    <div class="live-tabs" id="liveTabs"></div>
+    <div class="live-code" id="liveCode">
+      <div class="hist-empty">AI bir dosya oluşturduğunda veya düzenlediğinde satır satır burada görünür.</div>
+    </div>
+    <div class="ed-status">
+      <span id="liveMeta">Bekleniyor</span>
+      <span>Salt okunur izleme</span>
+    </div>
+  </aside>
+
+  <aside class="editor-panel" id="editorPanel">
+    <div class="sheet-head">
+      <span class="sheet-badge" id="edHeader">Kod Editörü</span>
+      <button class="sheet-close" id="closeEditor">✕</button>
+    </div>
+    <div class="ed-toolbar">
+      <select class="ed-select" id="edFileSelect"></select>
+      <button class="cmd-btn" id="edNewBtn" title="Yeni dosya oluştur">+ Yeni</button>
+      <button class="cmd-btn" id="edRefreshBtn" title="Yenile">↻</button>
+      <button class="cmd-btn run" id="edSaveBtn" title="Kaydet (Cmd+S)">Kaydet</button>
+    </div>
+    <div class="ed-split">
+      <div class="ed-tree" id="edTree"></div>
+      <div class="ed-wrap">
+        <div class="ed-gutter" id="edGutter">1</div>
+        <textarea class="ed-textarea" id="edArea" spellcheck="false" placeholder="Düzenlemek için soldan bir dosya seçin veya '+ Yeni' ile oluşturun…"></textarea>
+      </div>
+    </div>
+    <div class="ed-status">
+      <span id="edStatus">Hazır</span>
+      <span>Tab: 2 boşluk · Cmd+S: Kaydet</span>
+    </div>
+  </aside>
+
+  <aside class="history-panel" id="historyPanel">
+    <div class="sheet-head">
+      <span class="sheet-badge">Kayıtlı Sohbetler</span>
+      <button class="sheet-close" id="closeHistory">✕</button>
+    </div>
+    <div class="hist-tabs">
+      <button class="hist-tab active" data-htab="jarvis">Jarvis</button>
+      <button class="hist-tab" data-htab="antigravity">Antigravity</button>
+    </div>
+    <input class="s-input" id="histSearch" type="text" placeholder="Sohbet ara…" autocomplete="off" />
+    <div class="hist-list" id="histList"></div>
+  </aside>
+
+  <aside class="settings-panel" id="settingsPanel">
+    <div class="sheet-head">
+      <span class="sheet-badge">Ayarlar</span>
+      <button class="sheet-close" id="closeSettings">✕</button>
+    </div>
+    <div class="settings-scroll">
+      <div>
+        <div class="s-group-label">Tema</div>
+        <div class="theme-grid" id="themeGrid"></div>
+      </div>
+
+      <div>
+        <div class="s-group-label">Özel Renkler</div>
+        <div class="color-row">
+          <label class="color-field">Arka Plan<input type="color" id="bgPicker" /></label>
+          <label class="color-field">Vurgu<input type="color" id="accentPicker" /></label>
+          <label class="color-field">Metin<input type="color" id="inkPicker" /></label>
+        </div>
+      </div>
+
+      <div>
+        <div class="s-group-label">Başlangıç Pencere Boyutu (px)</div>
+        <div class="size-row">
+          <input class="s-input" id="winW" type="number" min="560" max="2560" />
+          <span style="color:var(--dim);font-size:12px;">×</span>
+          <input class="s-input" id="winH" type="number" min="520" max="1800" />
+        </div>
+        <div class="preset-row">
+          <button class="mini-btn" data-w="820" data-h="820">Kare 820</button>
+          <button class="mini-btn" data-w="680" data-h="680">680</button>
+          <button class="mini-btn" data-w="960" data-h="960">960</button>
+          <button class="mini-btn" data-w="1240" data-h="800">Geniş</button>
+          <button class="mini-btn" id="captureSizeBtn">Mevcut</button>
+        </div>
+        <button class="primary-btn" id="applySizeBtn">Kaydet ve Boyutlandır</button>
+      </div>
+
+      <div>
+        <div class="s-group-label">Model Seçimi (agy)</div>
+        <select class="s-select" id="modelSelect">
+          <option value="">Varsayılan (Hesap)</option>
+        </select>
+        <div class="s-note" id="modelNote">Canlı liste agy üzerinden yükleniyor…</div>
+      </div>
+
+      <div>
+        <div class="s-group-label">Log Detay Seviyesi</div>
+        <select class="s-select" id="logLevelSelect">
+          <option value="compact">Özet</option>
+          <option value="standard">Standart</option>
+          <option value="verbose">Detaylı (High Effort)</option>
+        </select>
+      </div>
+
+      <div>
+        <div class="s-group-label">Sesli Komut & Yanıt</div>
+        <select class="s-select" id="autoSendSelect" style="margin-bottom:8px;">
+          <option value="on">Sessizlikte Otomatik Gönder: Açık</option>
+          <option value="off">Sessizlikte Otomatik Gönder: Kapalı</option>
+        </select>
+        <select class="s-select" id="ttsSelect" style="margin-bottom:8px;">
+          <option value="on">Sesli Yanıt: Açık</option>
+          <option value="off">Sesli Yanıt: Kapalı</option>
+        </select>
+        <select class="s-select" id="voiceSelect">
+          <option value="">En İyi Türkçe Ses (Otomatik)</option>
+        </select>
+        <button class="mini-btn" id="testTtsBtn" style="margin-top:8px;width:100%;padding:7px 10px;">Sesi Test Et</button>
+        <div class="s-note">Daha doğal ses için: Sistem Ayarları → Erişilebilirlik → Sözlü İçerik → Sistem Sesi → Yönet → Türkçe (Enhanced/Premium).</div>
+      </div>
+
+      <div>
+        <div class="s-group-label">Hafıza ve Skill Yedekleme</div>
+        <select class="s-select" id="backupFreqSelect">
+          <option value="off">Kapalı (Manuel)</option>
+          <option value="daily">Günlük</option>
+          <option value="weekly">Haftalık</option>
+        </select>
+        <button class="mini-btn" id="backupNowBtn" style="margin-top:8px;width:100%;padding:7px 10px;">Şimdi Yedekle (ZIP)</button>
+        <div class="s-note" id="backupNote">Henüz yedek alınmadı.</div>
+      </div>
+    </div>
+  </aside>
+
+<script>
+(() => {
+  const THEMES = {
+    obsidian:  { name: "Obsidian",  bg: "#0c0d10", accent: "#e5a93c", ink: "#f2f3f5", light: false },
+    titanium:  { name: "Titanium",  bg: "#0e1218", accent: "#7aa2d4", ink: "#e8edf5", light: false },
+    phosphor:  { name: "Phosphor",  bg: "#090e0a", accent: "#6bc47e", ink: "#e6f2e8", light: false },
+    paper:     { name: "Paper",     bg: "#f3f2ee", accent: "#b45309", ink: "#1b1e24", light: true },
+    midnight:  { name: "Midnight",  bg: "#0a0f1c", accent: "#5ea9ff", ink: "#e8f0ff", light: false },
+    graphite:  { name: "Graphite",  bg: "#151518", accent: "#d4d4d8", ink: "#f4f4f5", light: false },
+    nord:      { name: "Nord",      bg: "#1c2029", accent: "#88c0d0", ink: "#eceff4", light: false },
+    solarized: { name: "Solarized", bg: "#002b36", accent: "#d0a11b", ink: "#eee8d5", light: false },
+    rosewood:  { name: "Rosewood",  bg: "#140d11", accent: "#e08a7e", ink: "#f5eae9", light: false },
+    sand:      { name: "Sand",      bg: "#ede8de", accent: "#b35a2b", ink: "#2d2926", light: true }
+  };
+
+  const KIND_LABELS = {
+    core: "Çekirdek", user: "Kullanıcı", project: "Proje",
+    task: "Yapılacak", task_done: "Tamamlandı", memory: "Hafıza",
+    skill: "Skill", rule: "Kural", system: "Sistem"
+  };
+
+  const KIND_SIZES = {
+    core: 13.5, user: 10, project: 9.5, task: 5.5,
+    task_done: 4.5, memory: 7.5, skill: 7.2, rule: 6, system: 6.5
+  };
+
+  const canvas = document.getElementById("scene");
+  const ctx = canvas.getContext("2d");
+  const metaLine = document.getElementById("metaLine");
+  const led = document.getElementById("led");
+  const searchInput = document.getElementById("searchInput");
+  const orbitBtn = document.getElementById("orbitBtn");
+  const settingsBtn = document.getElementById("settingsBtn");
+  const historyBtn = document.getElementById("historyBtn");
+  const editorBtn = document.getElementById("editorBtn");
+  const liveBtn = document.getElementById("liveBtn");
+  const toast = document.getElementById("toast");
+  const inspector = document.getElementById("inspector");
+  const settingsPanel = document.getElementById("settingsPanel");
+  const historyPanel = document.getElementById("historyPanel");
+  const editorPanel = document.getElementById("editorPanel");
+  const livePanel = document.getElementById("livePanel");
+
+  let settings = {
+    theme: "obsidian", bgColor: "#0c0d10", accentColor: "#e5a93c", inkColor: "#f2f3f5",
+    windowWidth: 820, windowHeight: 820, model: "", logLevel: "standard", backupFreq: "off",
+    ttsEnabled: true, voiceId: "", autoSend: true, lastBackup: ""
+  };
+
+  let W = window.innerWidth, H = window.innerHeight;
+  let DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  let rotX = 0.28, rotY = -0.35;
+  let targetRotX = 0.28, targetRotY = -0.35;
+  let zoom = 0.92, targetZoom = 0.92;
+  let autoOrbit = true;
+  let lastFrameTime = performance.now();
+  let dragging = false, moved = false, lastX = 0, lastY = 0;
+  let mouseX = -9999, mouseY = -9999;
+
+  let activeFilter = "all";
+  let query = "";
+  let selectedId = null;
+  let hoveredId = null;
+  let voiceLevel = 0;
+  let voiceState = "idle";
+  let agentState = "idle";
+  let targetDirPath = "";
+  let targetDirName = "";
+  let hasPersistedDir = false;
+  let recentDirs = [];
+  let cmdMode = "plan";
+
+  const nodeMap = new Map();
+  let nodes = [];
+  let edges = [];
+  let adjacency = new Map();
+  let ripples = [];
+  let pulses = [];
+
+  function hexToRgb(hex) {
+    const clean = (hex || "#0c0d10").replace("#", "");
+    const n = parseInt(clean, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function isLightColor(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    return (r * 0.299 + g * 0.587 + b * 0.114) > 145;
+  }
+  function rgba(hex, a) {
+    const { r, g, b } = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+
+  function applyThemeVisuals() {
+    const light = isLightColor(settings.bgColor);
+    const root = document.documentElement.style;
+    root.setProperty("--bg", settings.bgColor);
+    root.setProperty("--accent", settings.accentColor);
+    root.setProperty("--accent-soft", rgba(settings.accentColor, light ? 0.14 : 0.18));
+    root.setProperty("--ink", settings.inkColor);
+    root.setProperty("--muted", rgba(settings.inkColor, 0.58));
+    root.setProperty("--dim", rgba(settings.inkColor, 0.36));
+    root.setProperty("--surface", light ? "rgba(255,255,255,0.68)" : rgba(settings.bgColor, 0.68));
+    root.setProperty("--surface-strong", light ? "rgba(252,251,248,0.88)" : rgba(settings.bgColor, 0.88));
+    root.setProperty("--border", light ? "rgba(20,24,30,0.12)" : "rgba(255,255,255,0.11)");
+    root.setProperty("--border-soft", light ? "rgba(20,24,30,0.07)" : "rgba(255,255,255,0.06)");
+    root.setProperty("--shadow", light ? "0 18px 42px rgba(20,24,30,0.12)" : "0 18px 48px rgba(0,0,0,0.40)");
+
+    document.getElementById("bgPicker").value = settings.bgColor;
+    document.getElementById("accentPicker").value = settings.accentColor;
+    document.getElementById("inkPicker").value = settings.inkColor;
+    document.getElementById("winW").value = settings.windowWidth;
+    document.getElementById("winH").value = settings.windowHeight;
+    document.getElementById("modelSelect").value = settings.model || "";
+    document.getElementById("logLevelSelect").value = settings.logLevel || "standard";
+    document.getElementById("backupFreqSelect").value = settings.backupFreq || "off";
+    document.getElementById("ttsSelect").value = settings.ttsEnabled === false ? "off" : "on";
+    document.getElementById("autoSendSelect").value = settings.autoSend === false ? "off" : "on";
+    document.getElementById("voiceSelect").value = settings.voiceId || "";
+    window.webkit?.messageHandlers?.voiceControl?.postMessage({
+      action: "config",
+      autoSend: settings.autoSend !== false,
+      voiceId: settings.voiceId || ""
+    });
+    document.getElementById("backupNote").textContent = settings.lastBackup
+      ? `Son yedek: ${settings.lastBackup}`
+      : "Henüz yedek alınmadı.";
+
+    document.querySelectorAll(".theme-card").forEach(el => {
+      el.classList.toggle("active", el.dataset.theme === settings.theme);
+    });
+
+    window.webkit?.messageHandlers?.windowControl?.postMessage({
+      action: "setBackground", hex: settings.bgColor
+    });
+  }
+
+  function renderThemeGrid() {
+    const grid = document.getElementById("themeGrid");
+    grid.innerHTML = "";
+    Object.entries(THEMES).forEach(([key, t]) => {
+      const btn = document.createElement("button");
+      btn.className = "theme-card";
+      btn.dataset.theme = key;
+      btn.innerHTML = `<span class="swatch" style="background:linear-gradient(135deg, ${t.bg} 50%, ${t.accent} 50%)"></span>${t.name}`;
+      btn.onclick = () => {
+        settings.theme = key;
+        settings.bgColor = t.bg;
+        settings.accentColor = t.accent;
+        settings.inkColor = t.ink;
+        applyThemeVisuals();
+        saveSettings();
+      };
+      grid.appendChild(btn);
+    });
+  }
+
+  async function saveSettings(partial = null) {
+    if (partial) Object.assign(settings, partial);
+    try {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings })
+      });
+      const data = await res.json();
+      if (data.ok && data.state?.settings) {
+        settings = { ...settings, ...data.state.settings };
+      }
+    } catch {}
+  }
+
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function showToast(text) {
+    toast.textContent = text;
+    toast.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => toast.classList.remove("show"), 2600);
+  }
+
+  function hashAngle(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return ((h >>> 0) % 10000) / 10000;
+  }
+
+  function initialPosition(node, idx, total) {
+    if (node.id === "core:jarvis") return { x: 0, y: 0, z: 0 };
+    if (node.id === "user:toyguc") return { x: -115, y: -22, z: 26 };
+    const rMap = { rule: 165, memory: 195, skill: 205, system: 225, project: 240, task: 300, task_done: 310 };
+    const r = rMap[node.kind] || 220;
+    const phi = Math.acos(1 - 2 * ((idx + 0.5) / Math.max(total, 1)));
+    const theta = Math.PI * (1 + Math.sqrt(5)) * idx + hashAngle(node.id) * 0.25;
+    return {
+      x: r * Math.sin(phi) * Math.cos(theta),
+      y: r * Math.cos(phi) * 0.72,
+      z: r * Math.sin(phi) * Math.sin(theta)
+    };
+  }
+
+  function runForceIterations(steps) {
+    const nLen = nodes.length;
+    for (let s = 0; s < steps; s++) {
+      for (let i = 0; i < nLen; i++) {
+        const a = nodes[i];
+        if (a.id === "core:jarvis") { a.x = 0; a.y = 0; a.z = 0; continue; }
+        a.vx += -a.x * 0.001; a.vy += -a.y * 0.0013; a.vz += -a.z * 0.001;
+        for (let j = i + 1; j < nLen; j++) {
+          const b = nodes[j];
+          const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+          const dist2 = dx * dx + dy * dy + dz * dz + 160;
+          if (dist2 > 130000) continue;
+          const f = 1350 / dist2;
+          const fx = dx * f, fy = dy * f, fz = dz * f;
+          a.vx += fx; a.vy += fy; a.vz += fz;
+          if (b.id !== "core:jarvis") { b.vx -= fx; b.vy -= fy; b.vz -= fz; }
+        }
+      }
+      for (const e of edges) {
+        const a = nodeMap.get(e.source), b = nodeMap.get(e.target);
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        const rest = (a.kind === "core" || b.kind === "core") ? 175 : (b.kind === "task" || b.kind === "task_done" ? 86 : 110);
+        const diff = (dist - rest) * 0.022;
+        const fx = (dx / dist) * diff, fy = (dy / dist) * diff, fz = (dz / dist) * diff;
+        if (a.id !== "core:jarvis") { a.vx += fx; a.vy += fy; a.vz += fz; }
+        if (b.id !== "core:jarvis") { b.vx -= fx; b.vy -= fy; b.vz -= fz; }
+      }
+      let maxMove = 0;
+      for (const n of nodes) {
+        if (n.id === "core:jarvis") continue;
+        n.vx *= 0.72; n.vy *= 0.72; n.vz *= 0.72;
+        n.x += n.vx; n.y += n.vy; n.z += n.vz;
+        maxMove = Math.max(maxMove, Math.abs(n.vx) + Math.abs(n.vy) + Math.abs(n.vz));
+      }
+      if (maxMove < 0.08) break;
+    }
+    for (const n of nodes) { n.vx = 0; n.vy = 0; n.vz = 0; }
+  }
+
+  function rebuildAdjacency() {
+    adjacency = new Map();
+    for (const n of nodes) adjacency.set(n.id, new Set());
+    for (const e of edges) {
+      adjacency.get(e.source)?.add(e.target);
+      adjacency.get(e.target)?.add(e.source);
+    }
+  }
+
+  function triggerPulse(ids) {
+    const now = performance.now();
+    for (const id of ids) {
+      const n = nodeMap.get(id);
+      if (!n) continue;
+      n.energy = 1.0;
+      ripples.push({ id, t: now });
+      for (const e of edges) {
+        if (e.source === id || e.target === id) {
+          pulses.push({ source: e.source, target: e.target, t: 0, speed: 0.022 });
+        }
+      }
+    }
+  }
+
+  function applyGraph(graph, addedIds = [], updatedIds = []) {
+    const nextIds = new Set(graph.nodes.map(n => n.id));
+    let changed = false;
+    for (const id of Array.from(nodeMap.keys())) {
+      if (!nextIds.has(id)) { nodeMap.delete(id); changed = true; }
+    }
+    graph.nodes.forEach((raw, idx) => {
+      const ex = nodeMap.get(raw.id);
+      if (ex) Object.assign(ex, raw);
+      else {
+        changed = true;
+        const pos = initialPosition(raw, idx, graph.nodes.length);
+        nodeMap.set(raw.id, { ...raw, x: pos.x, y: pos.y, z: pos.z, vx: 0, vy: 0, vz: 0, energy: addedIds.includes(raw.id) ? 1 : 0 });
+      }
+    });
+    nodes = Array.from(nodeMap.values());
+    edges = graph.edges.filter(e => nodeMap.has(e.source) && nodeMap.has(e.target));
+    rebuildAdjacency();
+    if (changed) runForceIterations(340);
+
+    const st = graph.stats || {};
+    metaLine.innerHTML = `<b>${st.nodes || nodes.length}</b> düğüm · <b>${st.projects || 0}</b> proje · <b>${st.openTasks || 0}</b> görev`;
+
+    if (addedIds.length || updatedIds.length) {
+      triggerPulse([...addedIds, ...updatedIds]);
+      showToast(`Güncellendi: +${addedIds.length} yeni · ${updatedIds.length} değişiklik`);
+    }
+    if (selectedId && nodeMap.has(selectedId)) renderInspector(nodeMap.get(selectedId));
+  }
+
+  function closeAllDrawers() {
+    inspector.classList.remove("open");
+    settingsPanel.classList.remove("open"); settingsBtn.classList.remove("active");
+    historyPanel.classList.remove("open"); historyBtn.classList.remove("active");
+    editorPanel.classList.remove("open"); editorBtn.classList.remove("active");
+    livePanel.classList.remove("open"); liveBtn.classList.remove("active");
+  }
+
+  function renderInspector(node) {
+    closeAllDrawers();
+    document.getElementById("insKind").textContent = KIND_LABELS[node.kind] || node.kind;
+    document.getElementById("insTitle").textContent = node.label;
+    document.getElementById("insSummary").textContent = node.summary || "";
+    document.getElementById("insBody").textContent = node.details || "—";
+    const useBtn = document.getElementById("insUseBtn");
+    if (node.kind === "project" && node.hasDir) {
+      useBtn.style.display = "block";
+      useBtn.onclick = () => selectProjectByNode(node.id);
+    } else {
+      useBtn.style.display = "none";
+      useBtn.onclick = null;
+    }
+
+    const linksEl = document.getElementById("insLinks");
+    linksEl.innerHTML = "";
+    Array.from(adjacency.get(node.id) || []).slice(0, 12).forEach(nid => {
+      const target = nodeMap.get(nid);
+      if (!target) return;
+      const chip = document.createElement("button");
+      chip.className = "ins-chip";
+      chip.textContent = target.label.length > 22 ? target.label.slice(0, 20) + "…" : target.label;
+      chip.onclick = () => { selectedId = nid; renderInspector(target); triggerPulse([nid]); };
+      linksEl.appendChild(chip);
+    });
+    inspector.classList.add("open");
+  }
+
+  function project(x, y, z) {
+    const cy = Math.cos(rotY), sy = Math.sin(rotY);
+    const cx = Math.cos(rotX), sx = Math.sin(rotX);
+    const x1 = x * cy - z * sy;
+    const z1 = x * sy + z * cy;
+    const y2 = y * cx - z1 * sx;
+    const z2 = y * sx + z1 * cx;
+    const fov = 780 * zoom;
+    const scale = fov / Math.max(140, fov + z2 + 320);
+    return { sx: W / 2 + x1 * scale, sy: (H - 36) / 2 + y2 * scale, scale, z: z2 };
+  }
+
+  function matchesFilter(n) {
+    const q = query.trim().toLowerCase();
+    const ok = activeFilter === "all"
+      || (activeFilter === "task" ? (n.kind === "task" || n.kind === "task_done") : n.kind === activeFilter)
+      || n.kind === "core" || n.kind === "user";
+    if (!ok) return false;
+    if (!q) return true;
+    return n.label.toLowerCase().includes(q) || (n.summary || "").toLowerCase().includes(q);
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const cr = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + cr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, cr);
+    ctx.arcTo(x + w, y + h, x, y + h, cr);
+    ctx.arcTo(x, y + h, x, y, cr);
+    ctx.arcTo(x, y, x + w, y, cr);
+    ctx.closePath();
+  }
+
+  function drawLabelCallout(node, p, emphasis) {
+    const text = node.label;
+    ctx.font = `${emphasis ? 600 : 500} 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif`;
+    const tw = ctx.measureText(text).width;
+    const padX = 10, boxW = tw + padX * 2, boxH = 24;
+    const bx = p.sx - boxW / 2;
+    const by = p.sy - 34;
+
+    drawRoundedRect(bx, by, boxW, boxH, 999);
+    ctx.fillStyle = isLightColor(settings.bgColor) ? "rgba(255,255,255,0.92)" : rgba(settings.bgColor, 0.90);
+    ctx.fill();
+    ctx.strokeStyle = emphasis ? rgba(settings.accentColor, 0.65) : rgba(settings.inkColor, 0.16);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = emphasis ? settings.inkColor : rgba(settings.inkColor, 0.78);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, p.sx, by + boxH / 2 + 0.5);
+  }
+
+  function drawNodeShape(kind, sx, sy, r, fill, stroke, lw) {
+    ctx.beginPath();
+    if (kind === "project") {
+      drawRoundedRect(sx - r, sy - r, r * 2, r * 2, r * 0.45);
+    } else if (kind === "core") {
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    } else if (kind === "memory") {
+      drawRoundedRect(sx - r * 0.9, sy - r * 0.9, r * 1.8, r * 1.8, r * 0.6);
+    } else {
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    }
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function frame(nowTs) {
+    const dt = Math.min(0.05, Math.max(0.001, (nowTs - lastFrameTime) / 1000));
+    lastFrameTime = nowTs;
+    if (autoOrbit && !dragging) targetRotY += dt * 0.085;
+    const ease = 1 - Math.exp(-dt * 9.0);
+    rotX += (targetRotX - rotX) * ease;
+    rotY += (targetRotY - rotY) * ease;
+    zoom += (targetZoom - zoom) * ease;
+
+    ctx.clearRect(0, 0, W, H);
+    const cx = W / 2, cy = (H - 36) / 2;
+    const minSide = Math.min(W, H);
+
+    // Subtle soft Apple-like ambient radial rings
+    ctx.strokeStyle = rgba(settings.inkColor, 0.045);
+    ctx.lineWidth = 1;
+    [0.18, 0.32, 0.45].forEach(f => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, minSide * f * zoom, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    const projMap = new Map();
+    for (const n of nodes) projMap.set(n.id, project(n.x, n.y, n.z));
+
+    const focusId = hoveredId || selectedId;
+    const focusNeighbors = focusId ? (adjacency.get(focusId) || new Set()) : new Set();
+
+    // Soft curved-feeling straight edges
+    for (const e of edges) {
+      const a = nodeMap.get(e.source), b = nodeMap.get(e.target);
+      const pa = projMap.get(e.source), pb = projMap.get(e.target);
+      if (!a || !b || !pa || !pb) continue;
+      const visible = matchesFilter(a) && matchesFilter(b);
+      const isHot = focusId && (e.source === focusId || e.target === focusId);
+
+      ctx.strokeStyle = isHot
+        ? rgba(settings.accentColor, 0.55)
+        : (focusId ? rgba(settings.inkColor, 0.03) : rgba(settings.inkColor, visible ? 0.11 : 0.02));
+      ctx.lineWidth = isHot ? 1.4 : 0.9;
+      ctx.beginPath();
+      ctx.moveTo(pa.sx, pa.sy);
+      ctx.lineTo(pb.sx, pb.sy);
+      ctx.stroke();
+    }
+
+    // Traveling pulses
+    pulses = pulses.filter(p => p.t <= 1);
+    for (const p of pulses) {
+      p.t += p.speed;
+      const pa = projMap.get(p.source), pb = projMap.get(p.target);
+      if (!pa || !pb) continue;
+      ctx.fillStyle = settings.accentColor;
+      ctx.beginPath();
+      ctx.arc(pa.sx + (pb.sx - pa.sx) * p.t, pa.sy + (pb.sy - pa.sy) * p.t, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Ripples
+    const now = performance.now();
+    ripples = ripples.filter(r => now - r.t < 1100);
+    for (const r of ripples) {
+      const p = projMap.get(r.id);
+      if (!p) continue;
+      const prog = (now - r.t) / 1100;
+      ctx.strokeStyle = rgba(settings.accentColor, (1 - prog) * 0.7);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, (12 + prog * 46) * p.scale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Nodes (back-to-front)
+    const sorted = [...nodes].sort((a, b) => projMap.get(b.id).z - projMap.get(a.id).z);
+    let nextHover = null;
+    for (const n of sorted) {
+      const p = projMap.get(n.id);
+      const visible = matchesFilter(n);
+      const isFocus = n.id === focusId;
+      const isNeighbor = focusId && focusNeighbors.has(n.id);
+      const baseR = (KIND_SIZES[n.kind] || 7) * Math.max(0.76, Math.min(1.22, p.scale));
+
+      if (visible && Math.hypot(mouseX - p.sx, mouseY - p.sy) < Math.max(12, baseR + 6)) nextHover = n.id;
+      n.energy = Math.max(0, n.energy - 0.018);
+
+      let alpha = visible ? 0.94 : 0.1;
+      if (focusId && !isFocus && !isNeighbor) alpha = Math.min(alpha, 0.24);
+      if (n.kind === "task_done" && !isFocus && !isNeighbor) alpha *= 0.6;
+
+      ctx.globalAlpha = alpha;
+      const isAccentKind = n.kind === "user" || n.kind === "project" || n.kind === "task";
+      const fill = isFocus || n.energy > 0.15
+        ? settings.accentColor
+        : (n.kind === "core" ? settings.inkColor : (isAccentKind ? rgba(settings.accentColor, 0.85) : rgba(settings.inkColor, 0.68)));
+      const stroke = isFocus ? settings.inkColor : null;
+      drawNodeShape(n.kind, p.sx, p.sy, isFocus ? baseR * 1.24 : baseR, fill, stroke, 1.5);
+
+      if (n.kind === "core" || n.id === selectedId) {
+        const ringBoost = n.kind === "core" ? (voiceLevel * 18 + (agentState === "running" ? Math.sin(now * 0.008) * 3.5 : 0)) : 0;
+        const activeCore = n.kind === "core" && (voiceState === "listening" || agentState === "running");
+        ctx.strokeStyle = (n.id === selectedId || activeCore) ? rgba(settings.accentColor, 0.72) : rgba(settings.inkColor, 0.18);
+        ctx.lineWidth = activeCore ? 1.6 : 1.1;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, baseR * 1.7 + ringBoost, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Labels ONLY on focus or active search
+    if (query.trim().length > 0) {
+      for (const n of sorted) {
+        if (matchesFilter(n) && n.kind !== "core" && n.kind !== "user") {
+          drawLabelCallout(n, projMap.get(n.id), n.id === focusId);
+        }
+      }
+    } else if (focusId && nodeMap.has(focusId)) {
+      if (selectedId && nodeMap.has(selectedId) && !hoveredId) {
+        Array.from(adjacency.get(selectedId) || []).slice(0, 5).forEach(nid => {
+          const nb = nodeMap.get(nid);
+          if (nb) drawLabelCallout(nb, projMap.get(nid), false);
+        });
+      }
+      drawLabelCallout(nodeMap.get(focusId), projMap.get(focusId), true);
+    }
+
+    hoveredId = nextHover;
+    canvas.classList.toggle("hovering", Boolean(hoveredId && !dragging));
+    requestAnimationFrame(frame);
+  }
+
+  // Native window drag & double-click zoom
+  const titlebar = document.getElementById("titlebar");
+  const topControls = document.getElementById("topControls");
+  topControls.addEventListener("mousedown", e => e.stopPropagation());
+  topControls.addEventListener("dblclick", e => e.stopPropagation());
+  titlebar.addEventListener("mousedown", e => {
+    if (e.button !== 0) return;
+    if (e.detail === 2) window.webkit?.messageHandlers?.windowControl?.postMessage("zoom");
+    else window.webkit?.messageHandlers?.windowControl?.postMessage("drag");
+  });
+
+  // Canvas interaction
+  canvas.addEventListener("pointerdown", e => {
+    dragging = true; moved = false; lastX = e.clientX; lastY = e.clientY;
+    canvas.classList.add("dragging");
+  });
+  window.addEventListener("pointermove", e => {
+    mouseX = e.clientX; mouseY = e.clientY;
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    if (Math.hypot(dx, dy) > 3) moved = true;
+    targetRotY += dx * 0.0055;
+    targetRotX = Math.max(-1.15, Math.min(1.15, targetRotX + dy * 0.0045));
+    lastX = e.clientX; lastY = e.clientY;
+    if (autoOrbit) { autoOrbit = false; orbitBtn.classList.remove("active"); }
+  });
+  window.addEventListener("pointerup", () => {
+    if (dragging && !moved) {
+      if (hoveredId) {
+        selectedId = hoveredId;
+        renderInspector(nodeMap.get(selectedId));
+        triggerPulse([selectedId]);
+      } else {
+        selectedId = null;
+        inspector.classList.remove("open");
+      }
+    }
+    dragging = false;
+    canvas.classList.remove("dragging");
+  });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    targetZoom = Math.max(0.55, Math.min(2.1, targetZoom - e.deltaY * 0.0008));
+  }, { passive: false });
+
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      selectedId = null;
+      closeAllDrawers();
+    }
+  });
+
+  // Controls
+  document.querySelectorAll(".flt").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".flt").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeFilter = btn.dataset.filter;
+    });
+  });
+  searchInput.addEventListener("input", e => { query = e.target.value; });
+  orbitBtn.addEventListener("click", () => {
+    autoOrbit = !autoOrbit;
+    orbitBtn.classList.toggle("active", autoOrbit);
+  });
+  document.getElementById("closeInspector").addEventListener("click", () => {
+    selectedId = null; inspector.classList.remove("open");
+  });
+
+  // Read-only Live AI Code & Diff Viewer (auto-opens on write/edit events)
+  const liveTabs = document.getElementById("liveTabs");
+  const liveCode = document.getElementById("liveCode");
+  const liveHeader = document.getElementById("liveHeader");
+  const liveMeta = document.getElementById("liveMeta");
+  let aiFileEvents = [];
+  let activeLiveId = null;
+
+  function renderLiveViewer() {
+    liveTabs.innerHTML = "";
+    if (!aiFileEvents.length) {
+      liveCode.innerHTML = `<div class="hist-empty">AI bir dosya oluşturduğunda veya düzenlediğinde satır satır burada görünür.</div>`;
+      liveMeta.textContent = "Bekleniyor";
+      return;
+    }
+    const active = aiFileEvents.find(e => e.id === activeLiveId) || aiFileEvents[aiFileEvents.length - 1];
+    activeLiveId = active.id;
+
+    aiFileEvents.forEach(ev => {
+      const b = document.createElement("button");
+      b.className = "live-tab" + (ev.id === active.id ? " active" : "");
+      b.textContent = ev.fileName;
+      b.onclick = () => { activeLiveId = ev.id; renderLiveViewer(); };
+      liveTabs.appendChild(b);
+    });
+
+    const actLabel = { write: "YAZILDI", edit: "DÜZENLENDİ", read: "OKUNDU" }[active.action] || active.action;
+    liveHeader.textContent = `Canlı · ${active.fileName} (${actLabel})`;
+    liveMeta.textContent = `${active.updatedAt || ""} · ${(active.lines || []).length} satır`;
+
+    liveCode.innerHTML = (active.lines || []).map(ln => {
+      const t = ln.type === "add" ? "add" : (ln.type === "del" ? "del" : "ctx");
+      const sig = t === "add" ? "+" : (t === "del" ? "-" : " ");
+      const num = ln.num !== "" && ln.num !== undefined ? ln.num : "";
+      return `<div class="live-line ${t}"><span class="live-num">${num}</span><span class="live-sig">${sig}</span><span>${escapeHtml(ln.text || "")}</span></div>`;
+    }).join("");
+  }
+
+  function pushAiFileEvent(ev, autoOpen = true) {
+    if (!ev || !ev.fileName) return;
+    aiFileEvents = aiFileEvents.filter(x => !(x.fileName === ev.fileName && x.action === ev.action));
+    aiFileEvents.push(ev);
+    if (aiFileEvents.length > 8) aiFileEvents = aiFileEvents.slice(-8);
+    activeLiveId = ev.id;
+    renderLiveViewer();
+    if (autoOpen && (ev.action === "write" || ev.action === "edit")) {
+      closeAllDrawers();
+      livePanel.classList.add("open");
+      liveBtn.classList.add("active");
+    }
+  }
+
+  function toggleLive() {
+    const opening = !livePanel.classList.contains("open");
+    closeAllDrawers();
+    if (opening) {
+      livePanel.classList.add("open");
+      liveBtn.classList.add("active");
+      renderLiveViewer();
+    }
+  }
+  liveBtn.addEventListener("click", toggleLive);
+  document.getElementById("closeLive").addEventListener("click", toggleLive);
+
+  // Code Editor Panel (sandboxed strictly to active project folder)
+  const edFileSelect = document.getElementById("edFileSelect");
+  const edTree = document.getElementById("edTree");
+  const edArea = document.getElementById("edArea");
+  const edGutter = document.getElementById("edGutter");
+  const edStatus = document.getElementById("edStatus");
+  const edHeader = document.getElementById("edHeader");
+  const collapsedDirs = new Set();
+  let edFilesCache = [];
+  let edCurrentRel = "";
+  let edDirty = false;
+
+  function renderEditorTree() {
+    edTree.innerHTML = "";
+    const groups = new Map();
+    edFilesCache.forEach(f => {
+      const idx = f.rel.lastIndexOf("/");
+      const dir = idx === -1 ? "" : f.rel.slice(0, idx);
+      if (!groups.has(dir)) groups.set(dir, []);
+      groups.get(dir).push(f);
+    });
+    const dirs = Array.from(groups.keys()).sort();
+    dirs.forEach(dir => {
+      if (dir) {
+        const dEl = document.createElement("div");
+        dEl.className = "tree-dir";
+        const isClosed = collapsedDirs.has(dir);
+        dEl.textContent = (isClosed ? "▸ " : "▾ ") + dir;
+        dEl.onclick = () => {
+          if (isClosed) collapsedDirs.delete(dir); else collapsedDirs.add(dir);
+          renderEditorTree();
+        };
+        edTree.appendChild(dEl);
+        if (isClosed) return;
+      }
+      groups.get(dir).forEach(f => {
+        const b = document.createElement("button");
+        b.className = "tree-file" + (f.rel === edCurrentRel ? " active" : "");
+        b.style.paddingLeft = dir ? "18px" : "8px";
+        b.textContent = f.name;
+        b.title = f.rel;
+        b.onclick = () => { edFileSelect.value = f.rel; openEditorFile(f.rel); };
+        edTree.appendChild(b);
+      });
+    });
+  }
+
+  function updateGutter() {
+    const lines = Math.max(1, edArea.value.split("\n").length);
+    let out = "";
+    for (let i = 1; i <= lines; i++) out += i + (i < lines ? "\n" : "");
+    edGutter.textContent = out;
+    edGutter.scrollTop = edArea.scrollTop;
+  }
+
+  async function refreshEditorFiles(selectRel = "") {
+    edFileSelect.innerHTML = `<option value="">Dosya seç…</option>`;
+    try {
+      const res = await fetch("/api/files");
+      const data = await res.json();
+      edHeader.textContent = data.folderName ? `Kod · ${data.folderName}` : "Kod Editörü";
+      if (!data.ok || !(data.files || []).length) {
+        edFilesCache = [];
+        edTree.innerHTML = "";
+        edStatus.textContent = data.folderName ? "Metin dosyası yok." : "Önce klasör seç.";
+        return;
+      }
+      edFilesCache = data.files;
+      renderEditorTree();
+      data.files.forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f.rel;
+        opt.textContent = f.rel;
+        edFileSelect.appendChild(opt);
+      });
+      const pick = selectRel || (edCurrentRel && data.files.some(f => f.rel === edCurrentRel) ? edCurrentRel : "");
+      if (pick) {
+        edFileSelect.value = pick;
+        await openEditorFile(pick);
+      } else {
+        edStatus.textContent = `${data.files.length} dosya`;
+      }
+    } catch {
+      edStatus.textContent = "Dosyalar okunamadı.";
+    }
+  }
+
+  async function openEditorFile(rel) {
+    if (!rel) return;
+    try {
+      const res = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
+      const data = await res.json();
+      if (!data.ok) { edStatus.textContent = data.error || "Açılamadı."; return; }
+      edCurrentRel = rel;
+      edArea.value = data.content || "";
+      edDirty = false;
+      updateGutter();
+      renderEditorTree();
+      edStatus.textContent = `${data.name} yüklendi`;
+    } catch {
+      edStatus.textContent = "Dosya açılamadı.";
+    }
+  }
+
+  async function saveEditorFile() {
+    if (!edCurrentRel) { showToast("Önce bir dosya seç veya oluştur."); return; }
+    try {
+      const res = await fetch("/api/file/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel: edCurrentRel, content: edArea.value })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        edDirty = false;
+        edStatus.textContent = `Kaydedildi (${data.bytes} B)`;
+        showToast(`Kaydedildi: ${edCurrentRel.split("/").pop()}`);
+      } else {
+        edStatus.textContent = data.error || "Kaydedilemedi.";
+      }
+    } catch {
+      edStatus.textContent = "Kayıt hatası.";
+    }
+  }
+
+  edFileSelect.addEventListener("change", () => openEditorFile(edFileSelect.value));
+  edArea.addEventListener("input", () => {
+    edDirty = true;
+    edStatus.textContent = edCurrentRel ? `${edCurrentRel.split("/").pop()} • kaydedilmedi` : "Düzenleniyor…";
+    updateGutter();
+  });
+  edArea.addEventListener("scroll", () => { edGutter.scrollTop = edArea.scrollTop; });
+  edArea.addEventListener("keydown", e => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const s = edArea.selectionStart, end = edArea.selectionEnd;
+      edArea.value = edArea.value.slice(0, s) + "  " + edArea.value.slice(end);
+      edArea.selectionStart = edArea.selectionEnd = s + 2;
+      edDirty = true; updateGutter();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault(); saveEditorFile();
+    }
+  });
+  document.getElementById("edSaveBtn").addEventListener("click", saveEditorFile);
+  document.getElementById("edRefreshBtn").addEventListener("click", () => refreshEditorFiles(edCurrentRel));
+  document.getElementById("edNewBtn").addEventListener("click", async () => {
+    const name = prompt("Yeni dosya adı (ör. app.py):");
+    if (!name || !name.trim()) return;
+    const rel = name.trim();
+    const res = await fetch("/api/file/save", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rel, content: "" })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      await refreshEditorFiles(rel);
+      edArea.focus();
+    } else showToast(data.error || "Oluşturulamadı.");
+  });
+
+  function toggleEditor() {
+    const opening = !editorPanel.classList.contains("open");
+    closeAllDrawers();
+    if (opening) {
+      editorPanel.classList.add("open");
+      editorBtn.classList.add("active");
+      refreshEditorFiles(edCurrentRel);
+    }
+  }
+  editorBtn.addEventListener("click", toggleEditor);
+  document.getElementById("closeEditor").addEventListener("click", toggleEditor);
+
+  // Settings panel
+  function toggleSettings() {
+    const opening = !settingsPanel.classList.contains("open");
+    closeAllDrawers();
+    if (opening) {
+      selectedId = null;
+      settingsPanel.classList.add("open");
+      settingsBtn.classList.add("active");
+    }
+  }
+  window.__jarvisToggleSettings = toggleSettings;
+  settingsBtn.addEventListener("click", toggleSettings);
+  document.getElementById("closeSettings").addEventListener("click", toggleSettings);
+
+  // History panel (Jarvis + Antigravity saved conversations with confirm-to-delete)
+  let histTab = "jarvis";
+  let histData = { jarvis: [], antigravity: [] };
+  let histConfirmId = null;
+  const histList = document.getElementById("histList");
+  const histSearch = document.getElementById("histSearch");
+
+  async function refreshHistory() {
+    histList.innerHTML = `<div class="hist-empty">Yükleniyor…</div>`;
+    try {
+      const res = await fetch("/api/history");
+      histData = await res.json();
+      renderHistoryList();
+    } catch {
+      histList.innerHTML = `<div class="hist-empty">Geçmiş yüklenemedi.</div>`;
+    }
+  }
+
+  function renderHistoryList() {
+    const q = histSearch.value.trim().toLowerCase();
+    const rows = (histData[histTab] || []).filter(r => !q || (r.title || "").toLowerCase().includes(q) || (r.folderName || "").toLowerCase().includes(q));
+    if (!rows.length) {
+      histList.innerHTML = `<div class="hist-empty">Kayıtlı sohbet bulunamadı.</div>`;
+      return;
+    }
+    histList.innerHTML = "";
+    rows.forEach(r => {
+      const card = document.createElement("div");
+      card.className = "hist-item";
+      const top = document.createElement("div");
+      top.className = "hist-item-top";
+
+      const title = document.createElement("div");
+      title.className = "hist-title";
+      title.textContent = r.title || "(adsız)";
+      if (histTab === "jarvis") {
+        title.onclick = async () => {
+          const res = await fetch("/api/history/load", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id })
+          });
+          const data = await res.json();
+          if (data.ok && data.status) {
+            setAgentUI(data.status);
+            agentLog.classList.add("open");
+            showToast("Kayıtlı oturum açıldı.");
+          }
+        };
+      } else {
+        title.title = "Antigravity CLI kaydı";
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "hist-del";
+      delBtn.textContent = "Sil";
+      delBtn.onclick = () => { histConfirmId = r.id; renderHistoryList(); };
+
+      top.appendChild(title);
+      top.appendChild(delBtn);
+
+      const meta = document.createElement("div");
+      meta.className = "hist-meta";
+      meta.textContent = histTab === "jarvis"
+        ? `${r.folderName || "Genel"} · ${r.turnCount || 0} mesaj · ${r.updatedAt || ""}`
+        : `${r.size || ""} · ${r.modified || ""} · ${r.status || ""}`;
+
+      card.appendChild(top);
+      card.appendChild(meta);
+
+      if (histConfirmId === r.id) {
+        const confirmRow = document.createElement("div");
+        confirmRow.className = "hist-confirm";
+        const yes = document.createElement("button");
+        yes.className = "perm-btn deny";
+        yes.textContent = "Kalıcı Sil";
+        yes.onclick = async () => {
+          const res = await fetch("/api/history/delete", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ source: histTab, id: r.id })
+          });
+          const data = await res.json();
+          histConfirmId = null;
+          if (data.ok) { showToast("Sohbet silindi."); refreshHistory(); }
+          else showToast(data.error || "Silinemedi.");
+        };
+        const no = document.createElement("button");
+        no.className = "perm-btn";
+        no.textContent = "Vazgeç";
+        no.onclick = () => { histConfirmId = null; renderHistoryList(); };
+        confirmRow.appendChild(yes);
+        confirmRow.appendChild(no);
+        card.appendChild(confirmRow);
+      }
+
+      histList.appendChild(card);
+    });
+  }
+
+  function toggleHistory() {
+    const opening = !historyPanel.classList.contains("open");
+    closeAllDrawers();
+    if (opening) {
+      selectedId = null;
+      histConfirmId = null;
+      historyPanel.classList.add("open");
+      historyBtn.classList.add("active");
+      refreshHistory();
+    }
+  }
+  historyBtn.addEventListener("click", toggleHistory);
+  document.getElementById("closeHistory").addEventListener("click", toggleHistory);
+  histSearch.addEventListener("input", renderHistoryList);
+  document.querySelectorAll(".hist-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".hist-tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      histTab = btn.dataset.htab;
+      histConfirmId = null;
+      renderHistoryList();
+    });
+  });
+
+  ["bgPicker", "accentPicker", "inkPicker"].forEach(id => {
+    document.getElementById(id).addEventListener("input", e => {
+      settings.theme = "custom";
+      if (id === "bgPicker") settings.bgColor = e.target.value;
+      if (id === "accentPicker") settings.accentColor = e.target.value;
+      if (id === "inkPicker") settings.inkColor = e.target.value;
+      applyThemeVisuals();
+      clearTimeout(saveSettings._t);
+      saveSettings._t = setTimeout(() => saveSettings(), 220);
+    });
+  });
+
+  document.querySelectorAll(".preset-row .mini-btn[data-w]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.getElementById("winW").value = btn.dataset.w;
+      document.getElementById("winH").value = btn.dataset.h;
+    });
+  });
+  document.getElementById("captureSizeBtn").addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.windowControl) {
+      window.webkit.messageHandlers.windowControl.postMessage("getWindowSize");
+    } else {
+      document.getElementById("winW").value = window.outerWidth || window.innerWidth;
+      document.getElementById("winH").value = window.outerHeight || window.innerHeight;
+    }
+  });
+  window.__jarvisWindowSize = (w, h) => {
+    document.getElementById("winW").value = w;
+    document.getElementById("winH").value = h;
+    showToast(`Mevcut boyut alındı: ${w}×${h}`);
+  };
+  document.getElementById("applySizeBtn").addEventListener("click", async () => {
+    const w = Math.max(560, Math.min(2560, Number(document.getElementById("winW").value) || 820));
+    const h = Math.max(520, Math.min(1800, Number(document.getElementById("winH").value) || 820));
+    await saveSettings({ windowWidth: w, windowHeight: h });
+    window.webkit?.messageHandlers?.windowControl?.postMessage({ action: "resize", width: w, height: h });
+    showToast(`Başlangıç boyutu kaydedildi: ${w}×${h}`);
+  });
+
+  document.getElementById("modelSelect").addEventListener("change", e => {
+    saveSettings({ model: e.target.value });
+    showToast(e.target.value ? `Model: ${e.target.value}` : "Model: Varsayılan");
+  });
+  document.getElementById("logLevelSelect").addEventListener("change", e => {
+    saveSettings({ logLevel: e.target.value });
+    showToast(`Log seviyesi: ${e.target.value}`);
+  });
+  document.getElementById("backupFreqSelect").addEventListener("change", e => {
+    saveSettings({ backupFreq: e.target.value });
+    showToast(`Yedekleme sıklığı: ${e.target.value}`);
+  });
+  document.getElementById("ttsSelect").addEventListener("change", e => {
+    const enabled = e.target.value === "on";
+    saveSettings({ ttsEnabled: enabled });
+    if (!enabled) window.webkit?.messageHandlers?.voiceControl?.postMessage("stopSpeak");
+    showToast(enabled ? "Sesli yanıt açıldı." : "Sesli yanıt kapatıldı.");
+  });
+  document.getElementById("autoSendSelect").addEventListener("change", e => {
+    const autoSend = e.target.value === "on";
+    saveSettings({ autoSend });
+    window.webkit?.messageHandlers?.voiceControl?.postMessage({ action: "config", autoSend });
+    showToast(autoSend ? "Sessizlikte otomatik gönderme açık." : "Otomatik gönderme kapalı.");
+  });
+  document.getElementById("voiceSelect").addEventListener("change", e => {
+    const voiceId = e.target.value;
+    saveSettings({ voiceId });
+    window.webkit?.messageHandlers?.voiceControl?.postMessage({ action: "config", voiceId });
+  });
+  window.__jarvisVoicesLoaded = (voices) => {
+    const sel = document.getElementById("voiceSelect");
+    sel.innerHTML = `<option value="">En İyi Türkçe Ses (Otomatik)</option>`;
+    (voices || []).forEach(v => {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.name;
+      sel.appendChild(opt);
+    });
+    sel.value = settings.voiceId || "";
+  };
+  document.getElementById("testTtsBtn").addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.voiceControl) {
+      window.webkit.messageHandlers.voiceControl.postMessage({
+        action: "speak",
+        text: "Sistem hazır, Toyguç. Komutlarını bekliyorum."
+      });
+    } else {
+      showToast("Sesli yanıt yalnızca Jarvis Brain.app içinde aktiftir.");
+    }
+  });
+  document.getElementById("backupNowBtn").addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await res.json();
+      if (data.ok) {
+        if (data.state?.settings) settings = { ...settings, ...data.state.settings };
+        applyThemeVisuals();
+        showToast(`Yedek alındı: ${data.backupName}`);
+      } else {
+        showToast(data.error || "Yedek alınamadı.");
+      }
+    } catch {
+      showToast("Yedekleme sırasında hata.");
+    }
+  });
+
+  // Voice + agy Command Dock
+  const cmdBar = document.getElementById("cmdBar");
+  const micBtn = document.getElementById("micBtn");
+  const cmdInput = document.getElementById("cmdInput");
+  const dirBtn = document.getElementById("dirBtn");
+  const dirMenu = document.getElementById("dirMenu");
+  const modeBtn = document.getElementById("modeBtn");
+  const logBtn = document.getElementById("logBtn");
+  const runBtn = document.getElementById("runBtn");
+  const agentLog = document.getElementById("agentLog");
+  const agentLogTitle = document.getElementById("agentLogTitle");
+  const agentMdBody = document.getElementById("agentMdBody");
+  const agentLogBody = document.getElementById("agentLogBody");
+  const permCard = document.getElementById("permCard");
+  const permTitle = document.getElementById("permTitle");
+  const permDetail = document.getElementById("permDetail");
+  const permActions = document.getElementById("permActions");
+  let agentResponseRaw = "";
+
+  function escapeHtml(str) {
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function renderMarkdown(md) {
+    if (!md) return "";
+    // Preserve fenced code blocks safely
+    const codeBlocks = [];
+    let src = escapeHtml(md).replace(/```[\w-]*\n([\s\S]*?)```/g, (_, code) => {
+      const idx = codeBlocks.push(`<pre><code>${code.replace(/\n$/, "")}</code></pre>`) - 1;
+      return `@@CODE_${idx}@@`;
+    });
+    const inlineFmt = (s) => s
+      .replace(/\[([^\]]+)\]\((?:file|https?):\/\/[^)]+\)/g, "<code>$1</code>")
+      .replace(/file:\/\/\/[^\s)]+/g, (u) => {
+        const last = u.split("/").filter(Boolean).pop() || "dosya";
+        return `<code>${last}</code>`;
+      })
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+
+    const lines = src.split("\n");
+    const out = [];
+    let inList = false;
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      if (/^@@CODE_\d+@@$/.test(line.trim())) {
+        if (inList) { out.push("</ul>"); inList = false; }
+        out.push(line.trim());
+        continue;
+      }
+      const h = line.match(/^(#{1,3})\s+(.+)$/);
+      if (h) {
+        if (inList) { out.push("</ul>"); inList = false; }
+        const lvl = h[1].length;
+        out.push(`<h${lvl}>${inlineFmt(h[2])}</h${lvl}>`);
+        continue;
+      }
+      const li = line.match(/^[-*]\s+(.+)$/);
+      if (li) {
+        if (!inList) { out.push("<ul>"); inList = true; }
+        out.push(`<li>${inlineFmt(li[1])}</li>`);
+        continue;
+      }
+      if (inList) { out.push("</ul>"); inList = false; }
+      if (line.trim() === "") continue;
+      out.push(`<p>${inlineFmt(line)}</p>`);
+    }
+    if (inList) out.push("</ul>");
+    return out.join("").replace(/@@CODE_(\d+)@@/g, (_, i) => codeBlocks[Number(i)] || "");
+  }
+
+  function showPermission(perm) {
+    if (!perm) {
+      permCard.classList.remove("open");
+      return;
+    }
+    permTitle.textContent = perm.title || "İzin Gerekli";
+    permDetail.textContent = perm.detail || "Bu işlemin çalıştırılması için onay bekleniyor.";
+    permDetail.style.display = perm.detail ? "block" : "none";
+    permActions.innerHTML = "";
+    const opts = Array.isArray(perm.options) && perm.options.length
+      ? perm.options
+      : [{ optionId: "allow_once", name: "Bu Sefer İzin Ver", kind: "allow_once" }, { optionId: "reject_once", name: "Reddet", kind: "reject_once" }];
+
+    opts.forEach(opt => {
+      const btn = document.createElement("button");
+      const isDeny = (opt.kind || "").includes("reject") || (opt.name || "").toLowerCase().includes("deny") || (opt.name || "").toLowerCase().includes("reject");
+      btn.className = "perm-btn " + (isDeny ? "deny" : "allow");
+      btn.textContent = opt.name;
+      btn.onclick = async () => {
+        permCard.classList.remove("open");
+        await fetch("/api/permission", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: perm.id, optionId: opt.optionId })
+        });
+      };
+      permActions.appendChild(btn);
+    });
+    permCard.classList.add("open");
+  }
+
+  function applySavedState(st) {
+    if (!st) return;
+    hasPersistedDir = Boolean(st.hasLastDir);
+    recentDirs = Array.isArray(st.recent) ? st.recent : [];
+    if (st.lastProject && hasPersistedDir) {
+      targetDirName = st.lastProject;
+      dirBtn.textContent = targetDirName;
+      dirBtn.classList.add("active");
+    }
+    if (st.lastMode === "plan" || st.lastMode === "sandbox") {
+      cmdMode = st.lastMode;
+      modeBtn.textContent = cmdMode === "plan" ? "Plan" : "Build";
+      modeBtn.classList.toggle("active", cmdMode === "sandbox");
+    }
+    if (st.settings) {
+      settings = { ...settings, ...st.settings };
+      applyThemeVisuals();
+    }
+  }
+
+  async function selectProjectByNode(nodeId) {
+    try {
+      const res = await fetch("/api/state/select-project", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nodeId })
+      });
+      const data = await res.json();
+      if (data.ok && data.state) {
+        targetDirPath = "";
+        applySavedState(data.state);
+        showToast(`Aktif proje: ${data.state.lastProject}`);
+      } else showToast(data.error || "Proje klasörü bulunamadı.");
+    } catch { showToast("Proje seçilemedi."); }
+  }
+
+  async function selectRecentDir(recentIdx) {
+    dirMenu.classList.remove("open");
+    try {
+      const res = await fetch("/api/state/select-project", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recentIdx })
+      });
+      const data = await res.json();
+      if (data.ok && data.state) {
+        targetDirPath = "";
+        applySavedState(data.state);
+        showToast(`Klasör: ${data.state.lastProject}`);
+      }
+    } catch {}
+  }
+
+  function renderDirMenu() {
+    dirMenu.innerHTML = "";
+    const projNodes = nodes.filter(n => n.kind === "project" && n.hasDir);
+    if (projNodes.length) {
+      const lbl = document.createElement("div"); lbl.className = "dir-menu-label"; lbl.textContent = "Projeler"; dirMenu.appendChild(lbl);
+      projNodes.forEach(p => {
+        const b = document.createElement("button"); b.className = "dir-item"; b.textContent = p.label;
+        b.onclick = () => { dirMenu.classList.remove("open"); selectProjectByNode(p.id); };
+        dirMenu.appendChild(b);
+      });
+    }
+    if (recentDirs.length) {
+      if (projNodes.length) { const sep = document.createElement("div"); sep.className = "dir-sep"; dirMenu.appendChild(sep); }
+      const lbl = document.createElement("div"); lbl.className = "dir-menu-label"; lbl.textContent = "Son Kullanılanlar"; dirMenu.appendChild(lbl);
+      recentDirs.forEach(item => {
+        const b = document.createElement("button"); b.className = "dir-item"; b.textContent = item.name;
+        b.onclick = () => selectRecentDir(item.idx);
+        dirMenu.appendChild(b);
+      });
+    }
+    if (projNodes.length || recentDirs.length) { const sep = document.createElement("div"); sep.className = "dir-sep"; dirMenu.appendChild(sep); }
+    const pick = document.createElement("button"); pick.className = "dir-item"; pick.textContent = "+ Klasör Seç…";
+    pick.onclick = () => {
+      dirMenu.classList.remove("open");
+      if (window.webkit?.messageHandlers?.windowControl) window.webkit.messageHandlers.windowControl.postMessage("pickFolder");
+      else {
+        const manual = prompt("Proje klasörü yolu:", targetDirPath || "");
+        if (manual) window.__jarvisFolderPicked(manual.trim(), manual.trim().replace(/\/+$/, "").split("/").pop() || "dir");
+      }
+    };
+    dirMenu.appendChild(pick);
+  }
+
+  let prevAgentState = "idle";
+  function speakIfEnabled(text) {
+    if (!settings.ttsEnabled) return;
+    if (!window.webkit?.messageHandlers?.voiceControl) return;
+    window.webkit.messageHandlers.voiceControl.postMessage({ action: "speak", text });
+  }
+  let agentTurns = [];
+  function renderTurns() {
+    if (!agentTurns.length) {
+      agentMdBody.innerHTML = agentResponseRaw ? renderMarkdown(agentResponseRaw) : "";
+      return;
+    }
+    agentMdBody.innerHTML = agentTurns.map(t => {
+      if (t.role === "user") {
+        return `<div class="turn-user">${escapeHtml(t.text || "")}</div>`;
+      }
+      return `<div class="turn-assistant">${renderMarkdown(t.text || "")}</div>`;
+    }).join("");
+  }
+
+  function setAgentUI(st) {
+    const nextState = st.state || "idle";
+    const finishedNow = prevAgentState === "running" && (nextState === "done" || nextState === "error");
+    prevAgentState = nextState;
+    agentState = nextState;
+    const statusMap = { idle: "Hazır", running: "Çalışıyor", done: "Tamamlandı", error: "Hata", stopped: "Durduruldu" };
+    const turnTag = st.turnCount ? ` · ${st.turnCount} mesaj` : "";
+    agentLogTitle.textContent = `${statusMap[agentState] || agentState}` + (st.folderName ? ` · ${st.folderName}` : "") + turnTag;
+    if (agentState === "running") {
+      runBtn.textContent = "Durdur";
+      runBtn.classList.remove("run"); runBtn.classList.add("stop");
+      agentLog.classList.add("open");
+    } else {
+      runBtn.textContent = "Çalıştır";
+      runBtn.classList.remove("stop"); runBtn.classList.add("run");
+    }
+    if (Array.isArray(st.logs)) {
+      agentLogBody.textContent = st.logs.join("\n");
+    }
+    if (Array.isArray(st.turns)) {
+      agentTurns = st.turns;
+      renderTurns();
+    }
+    if (typeof st.responseText === "string") {
+      agentResponseRaw = st.responseText;
+    }
+    if (Array.isArray(st.aiEvents) && st.aiEvents.length) {
+      aiFileEvents = st.aiEvents;
+      if (!activeLiveId) activeLiveId = aiFileEvents[aiFileEvents.length - 1].id;
+      renderLiveViewer();
+    }
+    showPermission(st.pendingPermission || null);
+    agentLog.scrollTop = agentLog.scrollHeight;
+    if (finishedNow) {
+      if (nextState === "done") {
+        const speakText = (agentResponseRaw || "İşlem tamamlandı, Toyguç.")
+          .replace(/```[\s\S]*?```/g, " Kod bloğu ekranda hazır. ")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/file:\/\/\/[^\s)]+/g, "")
+          .replace(/https?:\/\/[^\s)]+/g, "")
+          .replace(/(?:\/Users\/|~\/)[^\s),]+/g, "")
+          .replace(/[`*#]/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        speakIfEnabled(speakText);
+      } else {
+        speakIfEnabled("Bir hata oluştu, log panelini kontrol edebilirsin, Toyguç.");
+      }
+    }
+  }
+
+  window.__jarvisFolderPicked = async (fullPath, folderName) => {
+    targetDirPath = fullPath; targetDirName = folderName || "folder"; hasPersistedDir = true;
+    dirBtn.textContent = targetDirName; dirBtn.classList.add("active");
+    try {
+      const res = await fetch("/api/state", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetDir: fullPath, projectName: targetDirName })
+      });
+      const data = await res.json();
+      if (data.ok && data.state) applySavedState(data.state);
+    } catch {}
+    showToast(`Klasör: ${targetDirName}`);
+  };
+  window.__jarvisVoiceState = (state) => {
+    voiceState = state;
+    const listening = state === "listening";
+    micBtn.classList.toggle("active", listening);
+    cmdBar.classList.toggle("listening", listening);
+    micBtn.textContent = listening ? "Dinliyor" : "Mic";
+  };
+  window.__jarvisVoiceLevel = (level) => { voiceLevel = Math.max(0, Math.min(1, Number(level) || 0)); };
+  window.__jarvisVoiceTranscript = (text) => { cmdInput.value = text; };
+  window.__jarvisVoiceAutoSend = (text) => {
+    cmdInput.value = text;
+    if (agentState !== "running") submitCommand();
+  };
+  window.__jarvisVoiceError = (msg) => showToast(msg);
+
+  micBtn.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.voiceControl) {
+      window.webkit.messageHandlers.voiceControl.postMessage(voiceState === "listening" ? "stop" : "start");
+    } else showToast("Ses girişi yalnızca Jarvis Brain.app içinde aktiftir.");
+  });
+  dirBtn.addEventListener("click", e => {
+    e.stopPropagation();
+    const opening = !dirMenu.classList.contains("open");
+    if (opening) renderDirMenu();
+    dirMenu.classList.toggle("open", opening);
+  });
+  window.addEventListener("click", () => dirMenu.classList.remove("open"));
+  dirMenu.addEventListener("click", e => e.stopPropagation());
+  modeBtn.addEventListener("click", async () => {
+    cmdMode = cmdMode === "plan" ? "sandbox" : "plan";
+    modeBtn.textContent = cmdMode === "plan" ? "Plan" : "Build";
+    modeBtn.classList.toggle("active", cmdMode === "sandbox");
+    try { await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: cmdMode }) }); } catch {}
+  });
+  logBtn.addEventListener("click", () => agentLog.classList.toggle("open"));
+  document.getElementById("closeLog").addEventListener("click", () => agentLog.classList.remove("open"));
+  document.getElementById("newSessionBtn").addEventListener("click", async () => {
+    window.webkit?.messageHandlers?.voiceControl?.postMessage("stopSpeak");
+    try {
+      const res = await fetch("/api/command/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await res.json();
+      agentResponseRaw = "";
+      agentTurns = [];
+      agentMdBody.innerHTML = "";
+      agentLogBody.textContent = "";
+      if (data.status) setAgentUI(data.status);
+      showToast("Yeni oturum başlatıldı.");
+    } catch {
+      showToast("Oturum sıfırlanamadı.");
+    }
+  });
+
+  async function submitCommand() {
+    if (agentState === "running") { await fetch("/api/command/stop", { method: "POST" }); return; }
+    const promptText = cmdInput.value.trim();
+    if (!promptText) { showToast("Önce sesle veya yazıyla komut ver."); return; }
+    if (!targetDirPath && !hasPersistedDir) { showToast("Önce 'Klasör' seç."); return; }
+    if (voiceState === "listening") window.webkit?.messageHandlers?.voiceControl?.postMessage("stop");
+    cmdInput.value = "";
+    agentResponseRaw = "";
+    showPermission(null);
+    agentLog.classList.add("open");
+    triggerPulse(["core:jarvis", "user:toyguc"]);
+    try {
+      const res = await fetch("/api/command", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: promptText, targetDir: targetDirPath, mode: cmdMode })
+      });
+      const data = await res.json();
+      if (data.status) setAgentUI(data.status);
+      if (!data.ok) showToast(data.message || data.error || "Başlatılamadı.");
+    } catch { showToast("Sunucuya bağlanılamadı."); }
+  }
+  runBtn.addEventListener("click", submitCommand);
+  cmdInput.addEventListener("keydown", e => { if (e.key === "Enter") submitCommand(); });
+
+  function connectSSE() {
+    const es = new EventSource("/api/events");
+    es.addEventListener("snapshot", ev => { applyGraph(JSON.parse(ev.data).graph); led.classList.remove("offline"); });
+    es.addEventListener("update", ev => {
+      const d = JSON.parse(ev.data);
+      applyGraph(d.graph, d.addedIds || [], d.updatedIds || []);
+    });
+    es.addEventListener("agent_status", ev => { setAgentUI(JSON.parse(ev.data)); triggerPulse(["core:jarvis"]); });
+    es.addEventListener("agent_chunk", ev => {
+      const t = JSON.parse(ev.data).text || "";
+      agentResponseRaw += t;
+      if (agentTurns.length && agentTurns[agentTurns.length - 1].role === "assistant") {
+        agentTurns[agentTurns.length - 1].text += t;
+      } else {
+        agentTurns.push({ role: "assistant", text: t });
+      }
+      renderTurns();
+      agentLog.classList.add("open");
+      agentLog.scrollTop = agentLog.scrollHeight;
+    });
+    es.addEventListener("agent_log", ev => {
+      const line = JSON.parse(ev.data).line || "";
+      agentLogBody.textContent += (agentLogBody.textContent ? "\n" : "") + line;
+      agentLog.scrollTop = agentLog.scrollHeight;
+    });
+    es.addEventListener("permission_request", ev => showPermission(JSON.parse(ev.data)));
+    es.addEventListener("permission_resolved", () => showPermission(null));
+    es.addEventListener("ai_file_event", ev => pushAiFileEvent(JSON.parse(ev.data), true));
+    es.onerror = () => led.classList.add("offline");
+  }
+
+  async function loadModels() {
+    const sel = document.getElementById("modelSelect");
+    const note = document.getElementById("modelNote");
+    try {
+      const res = await fetch("/api/models");
+      const data = await res.json();
+      const models = Array.isArray(data.models) ? data.models : [];
+      sel.innerHTML = `<option value="">Varsayılan (Hesap)</option>`;
+      models.forEach(m => {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label;
+        sel.appendChild(opt);
+      });
+      sel.value = settings.model || "";
+      note.textContent = models.length
+        ? `${models.length} canlı model yüklendi (bir sonraki Çalıştır'da uygulanır).`
+        : "Model listesi alınamadı; Varsayılan kullanılıyor.";
+    } catch {
+      note.textContent = "Model listesi alınamadı; Varsayılan kullanılıyor.";
+    }
+  }
+
+  renderThemeGrid();
+  applyThemeVisuals();
+  window.webkit?.messageHandlers?.voiceControl?.postMessage("listVoices");
+  fetch("/api/state").then(r => r.json()).then(st => { applySavedState(st); loadModels(); }).catch(() => loadModels());
+  fetch("/api/agent-status").then(r => r.json()).then(setAgentUI).catch(() => {});
+  fetch("/api/graph").then(r => r.json()).then(g => applyGraph(g)).catch(() => {});
+  connectSSE();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

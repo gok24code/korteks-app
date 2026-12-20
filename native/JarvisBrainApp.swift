@@ -1,0 +1,491 @@
+import AVFoundation
+import Cocoa
+import Speech
+import WebKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var backendProcess: Process?
+    private let baseURL = URL(string: "http://127.0.0.1:8765")!
+    private let healthURL = URL(string: "http://127.0.0.1:8765/api/health")!
+
+    // Native macOS speech recognition + enhanced TTS + silence auto-send
+    private let audioEngine = AVAudioEngine()
+    private var speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private let synthesizer = AVSpeechSynthesizer()
+    private var isListening = false
+    private var autoSendEnabled = true
+    private var selectedVoiceId = ""
+    private var lastTranscript = ""
+    private var lastSpeechDate = Date.distantPast
+    private var silenceTimer: Timer?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        setupMenu()
+        setupWindow()
+        ensureBackendAndLoad()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopSpeaking()
+        stopListening(emitDone: false)
+        if let proc = backendProcess, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    private func sendJS(_ js: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func jsonString(_ text: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [text]),
+           let s = String(data: data, encoding: .utf8),
+           s.count >= 2 {
+            return String(s.dropFirst().dropLast())
+        }
+        return "\"\""
+    }
+
+    private func loadStartupWindowSize() -> NSSize {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let statePath = "\(home)/.gemini/config/skills/jarvis-brain/resources/state.json"
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: statePath)),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let settings = root["settings"] as? [String: Any] {
+            let w = (settings["windowWidth"] as? NSNumber)?.doubleValue ?? 820
+            let h = (settings["windowHeight"] as? NSNumber)?.doubleValue ?? 820
+            return NSSize(
+                width: max(560, min(2560, w)),
+                height: max(520, min(1800, h))
+            )
+        }
+        return NSSize(width: 820, height: 820)
+    }
+
+    private func resizeWindowAnimated(width: CGFloat, height: CGFloat) {
+        let w = max(560, min(2560, width))
+        let h = max(520, min(1800, height))
+        let oldFrame = window.frame
+        let cx = oldFrame.midX
+        let cy = oldFrame.midY
+        let newFrame = NSRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+        window.setFrame(newFrame, display: true, animate: true)
+    }
+
+    private func hexColor(_ hex: String) -> NSColor? {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("#") { clean.removeFirst() }
+        guard clean.count == 6, let val = UInt64(clean, radix: 16) else { return nil }
+        return NSColor(
+            srgbRed: CGFloat((val >> 16) & 0xff) / 255.0,
+            green: CGFloat((val >> 8) & 0xff) / 255.0,
+            blue: CGFloat(val & 0xff) / 255.0,
+            alpha: 1.0
+        )
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        if message.name == "windowControl" {
+            if let action = message.body as? String {
+                if action == "drag" {
+                    if let event = NSApp.currentEvent {
+                        window.performDrag(with: event)
+                    }
+                } else if action == "zoom" {
+                    window.performZoom(nil)
+                } else if action == "pickFolder" {
+                    pickFolder()
+                } else if action == "getWindowSize" {
+                    let f = window.frame
+                    sendJS("window.__jarvisWindowSize && window.__jarvisWindowSize(\(Int(round(f.width))), \(Int(round(f.height))));")
+                }
+            } else if let dict = message.body as? [String: Any],
+                      let action = dict["action"] as? String {
+                if action == "resize",
+                   let w = (dict["width"] as? NSNumber)?.doubleValue,
+                   let h = (dict["height"] as? NSNumber)?.doubleValue {
+                    resizeWindowAnimated(width: CGFloat(w), height: CGFloat(h))
+                } else if action == "setBackground",
+                          let hex = dict["hex"] as? String,
+                          let color = hexColor(hex) {
+                    window.backgroundColor = color
+                    let isLight = (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114) > 0.55
+                    window.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+                }
+            }
+            return
+        }
+
+        if message.name == "voiceControl" {
+            if let action = message.body as? String {
+                if action == "start" {
+                    stopSpeaking()
+                    requestPermissionsAndStartListening()
+                } else if action == "stop" {
+                    stopListening(emitDone: true)
+                } else if action == "stopSpeak" {
+                    stopSpeaking()
+                } else if action == "listVoices" {
+                    pushVoiceList()
+                }
+            } else if let dict = message.body as? [String: Any],
+                      let action = dict["action"] as? String {
+                if action == "speak", let text = dict["text"] as? String {
+                    speak(text)
+                } else if action == "config" {
+                    if let auto = dict["autoSend"] as? Bool {
+                        autoSendEnabled = auto
+                    }
+                    if let vid = dict["voiceId"] as? String {
+                        selectedVoiceId = vid
+                    }
+                }
+            }
+        }
+    }
+
+    private func turkishVoices() -> [AVSpeechSynthesisVoice] {
+        let all = AVSpeechSynthesisVoice.speechVoices()
+        let tr = all.filter { $0.language.lowercased().hasPrefix("tr") }
+        let sorted = tr.sorted { a, b in
+            if a.quality.rawValue != b.quality.rawValue {
+                return a.quality.rawValue > b.quality.rawValue
+            }
+            return a.name < b.name
+        }
+        return sorted
+    }
+
+    private func pushVoiceList() {
+        let items: [[String: String]] = turkishVoices().map { v in
+            let qLabel: String
+            switch v.quality {
+            case .premium: qLabel = "Premium"
+            case .enhanced: qLabel = "Enhanced"
+            default: qLabel = "Standart"
+            }
+            return ["id": v.identifier, "name": "\(v.name) (\(qLabel))"]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: items),
+           let json = String(data: data, encoding: .utf8) {
+            sendJS("window.__jarvisVoicesLoaded && window.__jarvisVoicesLoaded(\(json));")
+        }
+    }
+
+    private func bestVoice() -> AVSpeechSynthesisVoice? {
+        if !selectedVoiceId.isEmpty, let chosen = AVSpeechSynthesisVoice(identifier: selectedVoiceId) {
+            return chosen
+        }
+        return turkishVoices().first
+            ?? AVSpeechSynthesisVoice(language: "tr-TR")
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    private func speak(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        stopSpeaking()
+        // Keep spoken feedback natural and concise
+        let snippet = trimmed.count > 420 ? String(trimmed.prefix(420)) : trimmed
+        let utterance = AVSpeechUtterance(string: snippet)
+        utterance.voice = bestVoice()
+        utterance.rate = 0.50
+        utterance.pitchMultiplier = 1.0
+        synthesizer.speak(utterance)
+    }
+
+    private func stopSpeaking() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+    }
+
+    private func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Seç"
+        panel.message = "Projenin çalışacağı klasörü seç"
+        panel.beginSheetModal(for: window) { [weak self] resp in
+            guard let self = self, resp == .OK, let url = panel.url else { return }
+            let pathJSON = self.jsonString(url.path)
+            let nameJSON = self.jsonString(url.lastPathComponent)
+            self.sendJS("window.__jarvisFolderPicked && window.__jarvisFolderPicked(\(pathJSON), \(nameJSON));")
+        }
+    }
+
+    private func requestPermissionsAndStartListening() {
+        if isListening {
+            stopListening(emitDone: true)
+            return
+        }
+
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard status == .authorized else {
+                    self.sendJS("window.__jarvisVoiceError && window.__jarvisVoiceError(\"Konuşma tanıma izni verilmedi (Sistem Ayarları → Gizlilik → Konuşma Tanıma).\");")
+                    return
+                }
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    DispatchQueue.main.async {
+                        if !granted {
+                            self.sendJS("window.__jarvisVoiceError && window.__jarvisVoiceError(\"Mikrofon izni verilmedi (Sistem Ayarları → Gizlilik → Mikrofon).\");")
+                            return
+                        }
+                        self.startListening()
+                    }
+                }
+            }
+        }
+    }
+
+    private func startListening() {
+        stopListening(emitDone: false)
+
+        if speechRecognizer == nil || !(speechRecognizer?.isAvailable ?? false) {
+            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        }
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+            sendJS("window.__jarvisVoiceError && window.__jarvisVoiceError(\"macOS konuşma tanıma şu an kullanılamıyor.\");")
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        recognitionRequest = request
+
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.recognitionRequest?.append(buffer)
+            // Compute lightweight RMS level for the amber ring pulse
+            guard let ch = buffer.floatChannelData?[0] else { return }
+            let n = Int(buffer.frameLength)
+            if n == 0 { return }
+            var sum: Float = 0
+            for i in stride(from: 0, to: n, by: 4) {
+                sum += ch[i] * ch[i]
+            }
+            let rms = min(1.0, sqrt(sum / Float(max(1, n / 4))) * 6.0)
+            self?.sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(\(String(format: "%.3f", rms)));")
+        }
+
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            sendJS("window.__jarvisVoiceError && window.__jarvisVoiceError(\(jsonString("Mikrofon başlatılamadı: \(error.localizedDescription)")));")
+            return
+        }
+
+        isListening = true
+        lastTranscript = ""
+        lastSpeechDate = Date.distantPast
+        sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"listening\");")
+
+        // Silence detector: auto-send after 1.6s pause once user has spoken
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self = self, self.isListening, self.autoSendEnabled else { return }
+            let spoken = self.lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !spoken.isEmpty, self.lastSpeechDate != Date.distantPast else { return }
+            if Date().timeIntervalSince(self.lastSpeechDate) >= 1.6 {
+                let finalPrompt = spoken
+                self.stopListening(emitDone: true)
+                self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
+            }
+        }
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self = self else { return }
+            if let result = result {
+                let text = result.bestTranscription.formattedString
+                let isFinal = result.isFinal
+                if text != self.lastTranscript {
+                    self.lastTranscript = text
+                    self.lastSpeechDate = Date()
+                }
+                self.sendJS("window.__jarvisVoiceTranscript && window.__jarvisVoiceTranscript(\(self.jsonString(text)), \(isFinal ? "true" : "false"));")
+                if isFinal {
+                    let finalPrompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let shouldAuto = self.autoSendEnabled && !finalPrompt.isEmpty
+                    self.stopListening(emitDone: true)
+                    if shouldAuto {
+                        self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
+                    }
+                }
+            }
+            if error != nil && self.isListening {
+                self.stopListening(emitDone: true)
+            }
+        }
+    }
+
+    private func stopListening(emitDone: Bool) {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        let wasListening = isListening
+        isListening = false
+        sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(0);")
+        if emitDone || wasListening {
+            sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"idle\");")
+        }
+    }
+
+    private func setupMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Ayarlar…", action: #selector(openSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Yenile", action: #selector(reloadPage), keyEquivalent: "r")
+        appMenu.addItem(withTitle: "Tam Ekran", action: #selector(toggleFullScreen), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Jarvis Brain'den Çık", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        // Standard Edit menu so Cmd+C / Cmd+V / Cmd+A work inside prompt input!
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Düzenle")
+        editMenu.addItem(withTitle: "Geri Al", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Kes", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Kopyala", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Yapıştır", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Tümünü Seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupWindow() {
+        let initialSize = loadStartupWindowSize()
+        let rect = NSRect(x: 0, y: 0, width: initialSize.width, height: initialSize.height)
+        window = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Korteks"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        window.minSize = NSSize(width: 560, height: 520)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(srgbRed: 0.027, green: 0.031, blue: 0.039, alpha: 1.0)
+        window.center()
+
+        let contentController = WKUserContentController()
+        contentController.add(self, name: "windowControl")
+        contentController.add(self, name: "voiceControl")
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController = contentController
+
+        webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+
+        window.contentView?.addSubview(webView)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openSettings() {
+        sendJS("window.__jarvisToggleSettings && window.__jarvisToggleSettings();")
+    }
+
+    @objc private func reloadPage() {
+        webView.reloadFromOrigin()
+    }
+
+    @objc private func toggleFullScreen() {
+        window.toggleFullScreen(nil)
+    }
+
+    private func checkHealth(completion: @escaping (Bool) -> Void) {
+        var req = URLRequest(url: healthURL)
+        req.timeoutInterval = 0.6
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async { completion(ok) }
+        }.resume()
+    }
+
+    private func startBackendIfNeeded() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let script = "\(home)/.gemini/config/skills/jarvis-brain/scripts/jarvis_brain_app.py"
+        guard FileManager.default.fileExists(atPath: script) else { return }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [script, "--port", "8765"]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            backendProcess = proc
+        } catch {
+            NSLog("Failed to spawn Jarvis Brain backend: \(error)")
+        }
+    }
+
+    private func ensureBackendAndLoad(attempt: Int = 0) {
+        checkHealth { [weak self] ok in
+            guard let self = self else { return }
+            if ok {
+                var req = URLRequest(url: self.baseURL)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                self.webView.load(req)
+                return
+            }
+            if attempt == 0 {
+                self.startBackendIfNeeded()
+            }
+            if attempt < 25 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    self.ensureBackendAndLoad(attempt: attempt + 1)
+                }
+            }
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()
