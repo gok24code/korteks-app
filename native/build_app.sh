@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_BUNDLE="$DIR/Jarvis Brain.app"
+APP_BUNDLE="$DIR/Korteks.app"
 MACOS_DIR="$APP_BUNDLE/Contents/MacOS"
 RES_DIR="$APP_BUNDLE/Contents/Resources"
 ICONSET_DIR="$DIR/AppIcon.iconset"
@@ -31,19 +31,19 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Jarvis Brain</string>
+  <string>Korteks</string>
   <key>CFBundleDisplayName</key>
-  <string>Jarvis Brain</string>
+  <string>Korteks</string>
   <key>CFBundleIdentifier</key>
-  <string>com.toyguc.jarvis-brain</string>
+  <string>com.gok24code.korteks</string>
   <key>CFBundleVersion</key>
-  <string>2.0</string>
+  <string>3.5</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.0</string>
+  <string>3.5</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
-  <string>JarvisBrain</string>
+  <string>Korteks</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
@@ -69,7 +69,7 @@ swiftc -O \
   -framework AVFoundation \
   -framework Speech \
   "$DIR/JarvisBrainApp.swift" \
-  -o "$MACOS_DIR/JarvisBrain"
+  -o "$MACOS_DIR/Korteks"
 
 touch "$APP_BUNDLE"
 echo "Built with voice + icon: $APP_BUNDLE"

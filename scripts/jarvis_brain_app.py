@@ -1610,14 +1610,15 @@ def _is_running(host: str, port: int) -> bool:
 
 
 def _open_app_window(url: str) -> None:
-    native_app = APP_ROOT / "native" / "Jarvis Brain.app"
-    if _safe_exists(native_app):
-        subprocess.Popen(
-            ["open", str(native_app)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return
+    for bundle_name in ("Korteks.app", "Jarvis Brain.app"):
+        native_app = APP_ROOT / "native" / bundle_name
+        if _safe_exists(native_app):
+            subprocess.Popen(
+                ["open", str(native_app)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
     chrome_paths = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",

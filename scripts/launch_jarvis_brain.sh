@@ -2,7 +2,7 @@
 # Watches for Antigravity launching and automatically opens Jarvis Brain once per launch.
 set -euo pipefail
 
-NATIVE_APP="$HOME/.gemini/config/skills/jarvis-brain/native/Jarvis Brain.app"
+NATIVE_APP="$HOME/.gemini/config/skills/jarvis-brain/native/Korteks.app"
 APP_SCRIPT="$HOME/.gemini/config/skills/jarvis-brain/scripts/jarvis_brain_app.py"
 WAS_RUNNING=0
 
