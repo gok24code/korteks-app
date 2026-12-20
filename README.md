@@ -27,7 +27,7 @@ Zero Electron bloat (~86 KB native Swift + `WKWebView` binary), zero Python pip 
 git clone https://github.com/gok24code/korteks-app.git
 cd korteks-app
 bash native/build_app.sh
-open "native/Jarvis Brain.app"
+open "native/Korteks.app"
 ```
 
 ## Privacy & Security
