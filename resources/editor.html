@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Korteks Kod</title>
+<style>
+  :root {
+    --bg: #0c0d10;
+    --surface: rgba(20, 22, 28, 0.80);
+    --surface-strong: rgba(24, 26, 33, 0.92);
+    --editor-bg: rgba(8, 9, 12, 0.86);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-soft: rgba(255, 255, 255, 0.06);
+    --ink: #f2f3f5;
+    --muted: rgba(242, 243, 245, 0.58);
+    --dim: rgba(242, 243, 245, 0.34);
+    --accent: #e5a93c;
+    --accent-soft: rgba(229, 169, 60, 0.18);
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+    /* Syntax token colors (dark default; updated dynamically for light themes) */
+    --tok-kw: #c792ea;
+    --tok-str: #a3be8c;
+    --tok-num: #f78c6c;
+    --tok-com: #6c7689;
+    --tok-fn: #82aaff;
+    --tok-type: #ffcb6b;
+    --tok-tag: #f07178;
+    --tok-attr: #89ddff;
+    --tok-key: #7fdbca;
+    --tok-punct: rgba(242, 243, 245, 0.62);
+    --tok-heading: #e5a93c;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column;
+  }
+
+  /* Unified frosted titlebar */
+  .titlebar {
+    height: 46px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 0 14px 0 82px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-soft);
+    backdrop-filter: blur(22px) saturate(150%);
+    user-select: none; -webkit-user-select: none;
+    cursor: grab;
+  }
+  .titlebar:active { cursor: grabbing; }
+
+  .tb-left {
+    display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1;
+    pointer-events: none;
+  }
+  .tb-title {
+    font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .lang-pill {
+    font-family: var(--mono); font-size: 10px; font-weight: 600;
+    color: var(--accent); background: var(--accent-soft);
+    padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
+  }
+  .dirty-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); display: none; flex-shrink: 0;
+  }
+  .dirty-dot.show { display: inline-block; }
+
+  .tb-actions {
+    display: flex; align-items: center; gap: 6px; cursor: default; flex-shrink: 0;
+  }
+  .ed-select {
+    max-width: 240px; min-width: 120px;
+    background: rgba(128, 128, 128, 0.12);
+    border: 1px solid var(--border-soft);
+    border-radius: 8px; color: var(--ink);
+    font-family: var(--mono); font-size: 11px;
+    padding: 4px 8px; outline: none;
+  }
+  .btn {
+    border: 1px solid var(--border-soft);
+    background: rgba(128, 128, 128, 0.10);
+    color: var(--ink); font-family: var(--sans);
+    font-size: 11.5px; font-weight: 500;
+    padding: 4px 10px; border-radius: 8px;
+    cursor: pointer; white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .btn:hover { background: rgba(128, 128, 128, 0.20); border-color: var(--border); }
+  .btn.primary {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent); font-weight: 600;
+  }
+  .btn.primary:hover {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+
+  /* Main split workspace */
+  .split {
+    flex: 1; min-height: 0;
+    display: flex; width: 100%; overflow: hidden;
+  }
+
+  .tree {
+    width: 240px; flex-shrink: 0;
+    overflow-y: auto; overflow-x: hidden;
+    padding: 8px 6px;
+    background: color-mix(in srgb, var(--surface) 72%, var(--bg));
+    display: flex; flex-direction: column; gap: 1px;
+  }
+  .tree-dir {
+    flex-shrink: 0;
+    font-family: var(--sans); font-size: 11.5px; font-weight: 600;
+    color: var(--muted); padding: 4px 6px; border-radius: 6px;
+    cursor: pointer; user-select: none; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-dir:hover { color: var(--ink); background: rgba(128, 128, 128, 0.10); }
+  .tree-dir.open { color: var(--ink); }
+  .tree-children {
+    display: flex; flex-direction: column; gap: 1px; flex-shrink: 0;
+    margin-left: 10px; padding-left: 5px;
+    border-left: 1px solid var(--border-soft);
+  }
+  .tree-file {
+    flex-shrink: 0;
+    font-family: var(--mono); font-size: 11px; color: var(--ink);
+    padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    border: none; background: transparent; text-align: left;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-file:hover { background: rgba(128, 128, 128, 0.12); }
+  .tree-file.active {
+    background: var(--accent-soft);
+    color: var(--accent); font-weight: 600;
+  }
+  .tree-empty {
+    font-size: 11.5px; color: var(--dim); padding: 12px 8px;
+  }
+
+  .resizer {
+    width: 8px; flex-shrink: 0; cursor: col-resize; position: relative;
+    background: transparent; touch-action: none; user-select: none;
+    border-left: 1px solid var(--border-soft);
+  }
+  .resizer::after {
+    content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 2px;
+    transform: translateX(-50%); background: transparent;
+    transition: background 0.14s ease;
+  }
+  .resizer:hover::after, .resizer.dragging::after {
+    background: var(--accent);
+  }
+
+  /* Code pane with line numbers + syntax overlay */
+  .code-pane {
+    flex: 1; min-width: 180px; min-height: 0;
+    display: flex; overflow: hidden;
+    background: var(--editor-bg);
+  }
+  .gutter {
+    width: 48px; flex-shrink: 0;
+    padding: 12px 10px 12px 4px;
+    text-align: right;
+    font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
+    color: var(--dim);
+    background: rgba(128, 128, 128, 0.04);
+    border-right: 1px solid var(--border-soft);
+    overflow: hidden; user-select: none; white-space: pre;
+  }
+  .editor-stage {
+    position: relative; flex: 1; min-width: 0; min-height: 0;
+    overflow: hidden;
+  }
+  .editor-layer {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    padding: 12px 16px;
+    margin: 0; border: 0; outline: none;
+    font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
+    tab-size: 2; -moz-tab-size: 2;
+    white-space: pre; overflow-wrap: normal; word-break: normal;
+    box-sizing: border-box;
+    overflow: auto;
+  }
+  .highlight-layer {
+    pointer-events: none;
+    color: var(--ink);
+    background: transparent;
+    user-select: none;
+  }
+  .highlight-layer code {
+    font-family: inherit; font-size: inherit; line-height: inherit;
+    display: block; min-height: 100%;
+  }
+  .input-layer {
+    background: transparent;
+    color: transparent;
+    caret-color: var(--ink);
+    resize: none;
+    -webkit-text-fill-color: transparent;
+  }
+  .input-layer::selection {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: transparent;
+  }
+  .input-layer::placeholder {
+    color: var(--dim);
+    -webkit-text-fill-color: var(--dim);
+  }
+
+  /* Token styles */
+  .tk-kw { color: var(--tok-kw); font-weight: 500; }
+  .tk-str { color: var(--tok-str); }
+  .tk-num { color: var(--tok-num); }
+  .tk-com { color: var(--tok-com); font-style: italic; }
+  .tk-fn { color: var(--tok-fn); }
+  .tk-type { color: var(--tok-type); }
+  .tk-tag { color: var(--tok-tag); }
+  .tk-attr { color: var(--tok-attr); }
+  .tk-key { color: var(--tok-key); }
+  .tk-punct { color: var(--tok-punct); }
+  .tk-hd { color: var(--tok-heading); font-weight: 700; }
+
+  /* Footer status bar */
+  .statusbar {
+    height: 26px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 0 12px;
+    font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+    background: var(--surface);
+    border-top: 1px solid var(--border-soft);
+    user-select: none;
+  }
+  .sb-group { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .sb-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .toast {
+    position: fixed; bottom: 38px; right: 16px;
+    padding: 7px 12px; border-radius: 10px;
+    background: var(--surface-strong);
+    border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--ink);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    opacity: 0; transform: translateY(6px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    pointer-events: none; z-index: 40;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar" id="titlebar">
+    <div class="tb-left">
+      <span class="tb-title" id="edHeader">Korteks Kod</span>
+      <span class="dirty-dot" id="dirtyDot" title="Kaydedilmemiş değişiklikler"></span>
+      <span class="lang-pill" id="langBadge">Plain</span>
+    </div>
+    <div class="tb-actions">
+      <select class="ed-select" id="edFileSelect"></select>
+      <button class="btn" id="edNewBtn" title="Yeni dosya oluştur">+ Yeni</button>
+      <button class="btn" id="edRefreshBtn" title="Yenile (Cmd+R)">↻</button>
+      <button class="btn primary" id="edSaveBtn" title="Kaydet (Cmd+S)">Kaydet</button>
+    </div>
+  </header>
+
+  <main class="split" id="edSplit">
+    <aside class="tree" id="edTree"></aside>
+    <div class="resizer" id="edResizer" title="Sürükleyerek boyutlandır · çift tıkla: sıfırla"></div>
+    <section class="code-pane">
+      <div class="gutter" id="edGutter">1</div>
+      <div class="editor-stage">
+        <pre class="editor-layer highlight-layer" id="edHighlight" aria-hidden="true"><code id="edCode"></code></pre>
+        <textarea class="editor-layer input-layer" id="edArea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Düzenlemek için soldan bir dosya seçin veya '+ Yeni' ile oluşturun…"></textarea>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <div class="sb-group">
+      <span class="sb-msg" id="edStatus">Hazır</span>
+      <span id="edCount"></span>
+    </div>
+    <div class="sb-group">
+      <span id="edCursor">Sat 1, Süt 1</span>
+      <span>Tab: 2 boşluk · Cmd+S: Kaydet</span>
+    </div>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const edHeader = document.getElementById("edHeader");
+  const dirtyDot = document.getElementById("dirtyDot");
+  const langBadge = document.getElementById("langBadge");
+  const edFileSelect = document.getElementById("edFileSelect");
+  const edTree = document.getElementById("edTree");
+  const edSplit = document.getElementById("edSplit");
+  const edResizer = document.getElementById("edResizer");
+  const edGutter = document.getElementById("edGutter");
+  const edHighlight = document.getElementById("edHighlight");
+  const edCode = document.getElementById("edCode");
+  const edArea = document.getElementById("edArea");
+  const edStatus = document.getElementById("edStatus");
+  const edCount = document.getElementById("edCount");
+  const edCursor = document.getElementById("edCursor");
+  const toastEl = document.getElementById("toast");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1800);
+  }
+
+  // ---- Theme sync with Korteks ----
+  function hexToRgb(hex) {
+    const clean = (hex || "#0c0d10").replace("#", "");
+    const n = parseInt(clean, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function isLightColor(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    return (r * 0.299 + g * 0.587 + b * 0.114) > 145;
+  }
+  function rgba(hex, a) {
+    const { r, g, b } = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  function applyTheme(settings) {
+    const bg = settings.bgColor || "#0c0d10";
+    const accent = settings.accentColor || "#e5a93c";
+    const ink = settings.inkColor || "#f2f3f5";
+    const light = isLightColor(bg);
+    const root = document.documentElement.style;
+
+    root.setProperty("--bg", bg);
+    root.setProperty("--accent", accent);
+    root.setProperty("--accent-soft", rgba(accent, light ? 0.14 : 0.18));
+    root.setProperty("--ink", ink);
+    root.setProperty("--muted", rgba(ink, 0.58));
+    root.setProperty("--dim", rgba(ink, 0.36));
+    root.setProperty("--surface", light ? "rgba(255,255,255,0.76)" : rgba(bg, 0.80));
+    root.setProperty("--surface-strong", light ? "rgba(252,251,248,0.94)" : rgba(bg, 0.94));
+    root.setProperty("--editor-bg", light ? "rgba(255,255,255,0.58)" : "rgba(0,0,0,0.28)");
+    root.setProperty("--border", light ? "rgba(20,24,30,0.12)" : "rgba(255,255,255,0.10)");
+    root.setProperty("--border-soft", light ? "rgba(20,24,30,0.08)" : "rgba(255,255,255,0.06)");
+
+    if (light) {
+      root.setProperty("--tok-kw", "#7c3aed");
+      root.setProperty("--tok-str", "#15803d");
+      root.setProperty("--tok-num", "#c2410c");
+      root.setProperty("--tok-com", "#6b7280");
+      root.setProperty("--tok-fn", "#1d4ed8");
+      root.setProperty("--tok-type", "#a16207");
+      root.setProperty("--tok-tag", "#be123c");
+      root.setProperty("--tok-attr", "#0e7490");
+      root.setProperty("--tok-key", "#0f766e");
+      root.setProperty("--tok-punct", rgba(ink, 0.56));
+      root.setProperty("--tok-heading", accent);
+    } else {
+      root.setProperty("--tok-kw", "#c792ea");
+      root.setProperty("--tok-str", "#a3be8c");
+      root.setProperty("--tok-num", "#f78c6c");
+      root.setProperty("--tok-com", "#6c7689");
+      root.setProperty("--tok-fn", "#82aaff");
+      root.setProperty("--tok-type", "#ffcb6b");
+      root.setProperty("--tok-tag", "#f07178");
+      root.setProperty("--tok-attr", "#89ddff");
+      root.setProperty("--tok-key", "#7fdbca");
+      root.setProperty("--tok-punct", rgba(ink, 0.62));
+      root.setProperty("--tok-heading", accent);
+    }
+
+    window.webkit?.messageHandlers?.windowControl?.postMessage({
+      action: "setEditorBackground", hex: bg
+    });
+  }
+
+  async function syncTheme() {
+    try {
+      const res = await fetch("/api/state");
+      const data = await res.json();
+      if (data && data.settings) applyTheme(data.settings);
+    } catch {}
+  }
+
+  // Native window drag / double-click zoom
+  const titlebar = document.getElementById("titlebar");
+  titlebar.addEventListener("mousedown", e => {
+    if (e.button !== 0 || e.target.closest(".tb-actions")) return;
+    if (e.detail === 2) window.webkit?.messageHandlers?.windowControl?.postMessage("zoomEditor");
+    else window.webkit?.messageHandlers?.windowControl?.postMessage("dragEditor");
+  });
+
+  // ---- Zero-dependency syntax highlighter ----
+  function escapeHtml(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  const EXT_LANG = {
+    py: "python", pyw: "python",
+    js: "js", mjs: "js", cjs: "js", jsx: "js", ts: "js", tsx: "js",
+    swift: "swift",
+    c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", hpp: "c", ino: "c", m: "c", mm: "c",
+    html: "html", htm: "html", xml: "html", svg: "html", plist: "html",
+    css: "css", scss: "css",
+    json: "json", jsonc: "json",
+    sh: "sh", zsh: "sh", bash: "sh",
+    yml: "yaml", yaml: "yaml", toml: "yaml", ini: "yaml", cfg: "yaml",
+    md: "md", markdown: "md"
+  };
+  const LANG_LABEL = {
+    python: "Python", js: "JS / TS", swift: "Swift", c: "C / C++",
+    html: "HTML / XML", css: "CSS", json: "JSON", sh: "Shell",
+    yaml: "YAML / TOML", md: "Markdown", plain: "Plain"
+  };
+
+  function detectLang(rel) {
+    if (!rel) return "plain";
+    const base = rel.split("/").pop() || "";
+    const lower = base.toLowerCase();
+    if (lower === "makefile" || lower === "dockerfile") return "sh";
+    const dot = lower.lastIndexOf(".");
+    if (dot === -1) return "plain";
+    return EXT_LANG[lower.slice(dot + 1)] || "plain";
+  }
+
+  const KW = {
+    python: /\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b/,
+    js: /\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|static|super|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b/,
+    swift: /\b(?:actor|as|associatedtype|async|await|break|case|catch|class|continue|default|defer|deinit|do|else|enum|extension|fallthrough|false|fileprivate|for|func|guard|if|import|in|init|inout|internal|is|let|mutating|nil|open|operator|override|private|protocol|public|repeat|return|self|Self|static|struct|subscript|super|switch|throw|throws|true|try|typealias|var|weak|where|while)\b/,
+    c: /\b(?:auto|bool|break|case|char|class|const|constexpr|continue|default|delete|do|double|else|enum|extern|false|float|for|goto|if|inline|int|long|namespace|new|nullptr|private|protected|public|return|short|signed|sizeof|static|struct|switch|template|this|true|typedef|typename|union|unsigned|using|virtual|void|volatile|while|uint8_t|uint16_t|uint32_t|int32_t|size_t)\b/,
+    sh: /\b(?:case|do|done|elif|else|esac|export|fi|for|function|if|in|local|readonly|return|select|set|shift|source|then|unset|until|while|true|false|echo|exit|cd|mkdir|rm|cp|mv|grep|sed|awk)\b/
+  };
+
+  function span(cls, txt) {
+    return `<span class="tk-${cls}">${escapeHtml(txt)}</span>`;
+  }
+
+  function highlightGeneric(code, opts) {
+    const parts = [];
+    const map = [];
+    if (opts.comment) { parts.push(opts.comment); map.push("com"); }
+    if (opts.decorator) { parts.push(opts.decorator); map.push("attr"); }
+    if (opts.string) { parts.push(opts.string); map.push("str"); }
+    if (opts.number) { parts.push(opts.number); map.push("num"); }
+    if (opts.kw) { parts.push(opts.kw.source); map.push("kw"); }
+    if (opts.type) { parts.push(opts.type); map.push("type"); }
+    if (opts.fn) { parts.push(opts.fn); map.push("fn"); }
+    const rx = new RegExp(parts.map(p => `(${p})`).join("|"), "gm");
+
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      let cls = "";
+      for (let i = 0; i < map.length; i++) {
+        if (m[i + 1] !== undefined) { cls = map[i]; break; }
+      }
+      out += cls ? span(cls, m[0]) : escapeHtml(m[0]);
+      last = rx.lastIndex;
+      if (m[0].length === 0) rx.lastIndex++;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlightJson(code) {
+    const rx = /("(?:\\.|[^"\\])*")(\s*:)?|(\b(?:true|false|null)\b)|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+    let out = "", last = 0, m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      if (m[1] !== undefined) {
+        out += span(m[2] ? "key" : "str", m[1]);
+        if (m[2]) out += escapeHtml(m[2]);
+      } else if (m[3] !== undefined) {
+        out += span("kw", m[3]);
+      } else if (m[4] !== undefined) {
+        out += span("num", m[4]);
+      }
+      last = rx.lastIndex;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlightHtml(code) {
+    const rx = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z0-9:_-]+|\/>|>)|(\s+[A-Za-z0-9:_-]+)(?=\s*=)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g;
+    let out = "", last = 0, m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      if (m[1] !== undefined) out += span("com", m[1]);
+      else if (m[2] !== undefined) out += span("tag", m[2]);
+      else if (m[3] !== undefined) out += span("attr", m[3]);
+      else if (m[4] !== undefined) out += span("str", m[4]);
+      last = rx.lastIndex;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlightCss(code) {
+    const rx = /(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(@[a-z-]+)|(--[a-zA-Z0-9_-]+)|([a-z-]+(?=\s*:))|(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b)/g;
+    let out = "", last = 0, m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      if (m[1] !== undefined) out += span("com", m[1]);
+      else if (m[2] !== undefined) out += span("str", m[2]);
+      else if (m[3] !== undefined) out += span("kw", m[3]);
+      else if (m[4] !== undefined) out += span("attr", m[4]);
+      else if (m[5] !== undefined) out += span("key", m[5]);
+      else if (m[6] !== undefined) out += span("num", m[6]);
+      last = rx.lastIndex;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlightYaml(code) {
+    const rx = /(#[^\n]*)|^(\s*[\w.-]+(?=\s*:))|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\b(?:true|false|null|yes|no)\b)|(-?\b\d+(?:\.\d+)?\b)/gm;
+    let out = "", last = 0, m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      if (m[1] !== undefined) out += span("com", m[1]);
+      else if (m[2] !== undefined) out += span("key", m[2]);
+      else if (m[3] !== undefined) out += span("str", m[3]);
+      else if (m[4] !== undefined) out += span("kw", m[4]);
+      else if (m[5] !== undefined) out += span("num", m[5]);
+      last = rx.lastIndex;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlightMarkdown(code) {
+    const rx = /(```[\s\S]*?```)|^(#{1,6}\s[^\n]*)|(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(^\s*[-*+]\s)|(\[[^\]]+\]\([^)]+\))/gm;
+    let out = "", last = 0, m;
+    while ((m = rx.exec(code)) !== null) {
+      if (m.index > last) out += escapeHtml(code.slice(last, m.index));
+      if (m[1] !== undefined) out += span("str", m[1]);
+      else if (m[2] !== undefined) out += span("hd", m[2]);
+      else if (m[3] !== undefined) out += span("attr", m[3]);
+      else if (m[4] !== undefined) out += span("kw", m[4]);
+      else if (m[5] !== undefined) out += span("num", m[5]);
+      else if (m[6] !== undefined) out += span("fn", m[6]);
+      last = rx.lastIndex;
+    }
+    if (last < code.length) out += escapeHtml(code.slice(last));
+    return out;
+  }
+
+  function highlight(code, lang) {
+    if (!code) return "";
+    if (lang === "python") {
+      return highlightGeneric(code, {
+        comment: "#[^\\n]*",
+        decorator: "@[A-Za-z_][A-Za-z0-9_.]*",
+        string: `"""[\\s\\S]*?"""|'''[\\s\\S]*?'''|"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'`,
+        number: "\\b(?:0[xXbBoO][\\da-fA-F_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+        kw: KW.python,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "js") {
+      return highlightGeneric(code, {
+        comment: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+        string: "`(?:\\\\.|[^`\\\\])*`|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'",
+        number: "\\b(?:0[xXbBoO][\\da-fA-F_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+        kw: KW.js,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_$][A-Za-z0-9_$]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "swift") {
+      return highlightGeneric(code, {
+        comment: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+        decorator: "@[A-Za-z_][A-Za-z0-9_]*|#[A-Za-z_][A-Za-z0-9_]*",
+        string: `"""[\\s\\S]*?"""|"(?:\\\\.|[^"\\\\\\n])*"`,
+        number: "\\b(?:0[xXbBoO][\\da-fA-F_]+|\\d+(?:\\.\\d+)?)\\b",
+        kw: KW.swift,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "c") {
+      return highlightGeneric(code, {
+        comment: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+        decorator: "^\\s*#[a-z]+[^\\n]*",
+        string: `"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'`,
+        number: "\\b(?:0[xXbB][\\da-fA-F]+|\\d+(?:\\.\\d+)?[fFuUlL]*)\\b",
+        kw: KW.c,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "sh") {
+      return highlightGeneric(code, {
+        comment: "#[^\\n]*",
+        string: `"(?:\\\\.|[^"\\\\])*"|'[^']*'`,
+        decorator: "\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?",
+        number: "\\b\\d+\\b",
+        kw: KW.sh
+      });
+    }
+    if (lang === "json") return highlightJson(code);
+    if (lang === "html") return highlightHtml(code);
+    if (lang === "css") return highlightCss(code);
+    if (lang === "yaml") return highlightYaml(code);
+    if (lang === "md") return highlightMarkdown(code);
+    return escapeHtml(code);
+  }
+
+  // ---- Editor state ----
+  const expandedDirs = new Set();
+  let edFilesCache = [];
+  let edLastFolder = "";
+  let edCurrentRel = "";
+  let edCurrentLang = "plain";
+  let edDirty = false;
+
+  function setDirty(flag) {
+    edDirty = flag;
+    dirtyDot.classList.toggle("show", flag);
+  }
+
+  function updateGutterAndHighlight() {
+    const val = edArea.value;
+    const lines = Math.max(1, val.split("\n").length);
+    let out = "";
+    for (let i = 1; i <= lines; i++) out += i + (i < lines ? "\n" : "");
+    edGutter.textContent = out;
+
+    const padded = val.endsWith("\n") ? val + " " : val;
+    edCode.innerHTML = highlight(padded, edCurrentLang);
+    syncScroll();
+  }
+
+  function syncScroll() {
+    edGutter.scrollTop = edArea.scrollTop;
+    edHighlight.scrollTop = edArea.scrollTop;
+    edHighlight.scrollLeft = edArea.scrollLeft;
+  }
+
+  function updateCursorPos() {
+    const pos = edArea.selectionStart || 0;
+    const before = edArea.value.slice(0, pos);
+    const lines = before.split("\n");
+    edCursor.textContent = `Sat ${lines.length}, Süt ${lines[lines.length - 1].length + 1}`;
+  }
+
+  function expandParents(rel) {
+    const parts = rel.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      expandedDirs.add(acc);
+    }
+  }
+
+  function renderTree() {
+    edTree.innerHTML = "";
+    if (!edFilesCache.length) {
+      const empty = document.createElement("div");
+      empty.className = "tree-empty";
+      empty.textContent = "Dosya yok.";
+      edTree.appendChild(empty);
+      return;
+    }
+    const root = { dirs: new Map(), files: [] };
+    edFilesCache.forEach(f => {
+      const parts = f.rel.split("/").filter(Boolean);
+      let node = root, acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        const seg = parts[i];
+        acc = acc ? `${acc}/${seg}` : seg;
+        if (!node.dirs.has(seg)) {
+          node.dirs.set(seg, { name: seg, path: acc, dirs: new Map(), files: [] });
+        }
+        node = node.dirs.get(seg);
+      }
+      node.files.push(f);
+    });
+
+    function renderNode(node, container) {
+      Array.from(node.dirs.values())
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .forEach(dirNode => {
+          const isOpen = expandedDirs.has(dirNode.path);
+          const dEl = document.createElement("div");
+          dEl.className = "tree-dir" + (isOpen ? " open" : "");
+          dEl.textContent = (isOpen ? "▾ " : "▸ ") + dirNode.name;
+          dEl.title = dirNode.path;
+          dEl.onclick = () => {
+            if (expandedDirs.has(dirNode.path)) expandedDirs.delete(dirNode.path);
+            else expandedDirs.add(dirNode.path);
+            renderTree();
+          };
+          container.appendChild(dEl);
+          if (isOpen) {
+            const wrap = document.createElement("div");
+            wrap.className = "tree-children";
+            renderNode(dirNode, wrap);
+            container.appendChild(wrap);
+          }
+        });
+
+      node.files
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .forEach(f => {
+          const b = document.createElement("button");
+          b.className = "tree-file" + (f.rel === edCurrentRel ? " active" : "");
+          b.textContent = f.name;
+          b.title = f.rel;
+          b.onclick = () => {
+            edFileSelect.value = f.rel;
+            openFile(f.rel);
+          };
+          container.appendChild(b);
+        });
+    }
+
+    renderNode(root, edTree);
+  }
+
+  async function refreshFiles(selectRel = "") {
+    edFileSelect.innerHTML = `<option value="">Dosya seç…</option>`;
+    try {
+      const res = await fetch("/api/files");
+      const data = await res.json();
+      edHeader.textContent = data.folderName ? `Kod · ${data.folderName}` : "Korteks Kod";
+      document.title = data.folderName ? `Korteks Kod — ${data.folderName}` : "Korteks Kod";
+      if (data.folderName && data.folderName !== edLastFolder) {
+        expandedDirs.clear();
+        edLastFolder = data.folderName;
+      }
+      if (!data.ok || !(data.files || []).length) {
+        edFilesCache = [];
+        edCount.textContent = "";
+        renderTree();
+        edStatus.textContent = data.folderName ? "Metin dosyası yok." : "Ana pencerede önce klasör seç.";
+        return;
+      }
+      edFilesCache = data.files;
+      edCount.textContent = `${data.files.length} dosya`;
+      data.files.forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f.rel;
+        opt.textContent = f.rel;
+        edFileSelect.appendChild(opt);
+      });
+      const pick = selectRel || (edCurrentRel && data.files.some(f => f.rel === edCurrentRel) ? edCurrentRel : "");
+      if (pick) expandParents(pick);
+      renderTree();
+      if (pick) {
+        edFileSelect.value = pick;
+        await openFile(pick);
+      } else {
+        edStatus.textContent = "Hazır";
+      }
+    } catch {
+      edStatus.textContent = "Dosyalar okunamadı.";
+    }
+  }
+
+  async function openFile(rel) {
+    if (!rel) return;
+    if (edDirty && edCurrentRel && rel !== edCurrentRel) {
+      if (!confirm(`"${edCurrentRel}" kaydedilmedi. Yine de açılsın mı?`)) {
+        edFileSelect.value = edCurrentRel;
+        return;
+      }
+    }
+    try {
+      const res = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
+      const data = await res.json();
+      if (!data.ok) { edStatus.textContent = data.error || "Açılamadı."; return; }
+      edCurrentRel = rel;
+      edCurrentLang = detectLang(rel);
+      langBadge.textContent = LANG_LABEL[edCurrentLang] || "Plain";
+      expandParents(rel);
+      edArea.value = data.content || "";
+      setDirty(false);
+      updateGutterAndHighlight();
+      updateCursorPos();
+      renderTree();
+      edStatus.textContent = `${rel} yüklendi`;
+      document.title = `${data.name} — Korteks Kod`;
+    } catch {
+      edStatus.textContent = "Dosya açılamadı.";
+    }
+  }
+
+  async function saveFile() {
+    if (!edCurrentRel) { showToast("Önce bir dosya seç veya oluştur."); return; }
+    try {
+      const res = await fetch("/api/file/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel: edCurrentRel, content: edArea.value })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setDirty(false);
+        edStatus.textContent = `Kaydedildi (${data.bytes} B)`;
+        showToast(`Kaydedildi: ${edCurrentRel.split("/").pop()}`);
+      } else {
+        edStatus.textContent = data.error || "Kaydedilemedi.";
+      }
+    } catch {
+      edStatus.textContent = "Kayıt hatası.";
+    }
+  }
+
+  // ---- Resizable splitter ----
+  const DEFAULT_TREE_W = 240;
+  function setTreeWidth(px, persist = false) {
+    const splitW = edSplit.getBoundingClientRect().width || 900;
+    const maxW = Math.max(140, Math.min(540, splitW - 220));
+    const clamped = Math.round(Math.max(120, Math.min(maxW, px)));
+    edTree.style.width = clamped + "px";
+    if (persist) {
+      try { localStorage.setItem("korteks_editor_tree_width", String(clamped)); } catch {}
+    }
+  }
+  try {
+    const saved = Number(localStorage.getItem("korteks_editor_tree_width"));
+    if (saved >= 120 && saved <= 540) edTree.style.width = saved + "px";
+  } catch {}
+  let dragging = false;
+  edResizer.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    dragging = true;
+    edResizer.classList.add("dragging");
+    edResizer.setPointerCapture?.(e.pointerId);
+    document.body.style.cursor = "col-resize";
+  });
+  window.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    setTreeWidth(e.clientX - edSplit.getBoundingClientRect().left, false);
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    edResizer.classList.remove("dragging");
+    document.body.style.cursor = "";
+    setTreeWidth(edTree.getBoundingClientRect().width, true);
+  };
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  edResizer.addEventListener("dblclick", () => setTreeWidth(DEFAULT_TREE_W, true));
+
+  // ---- Events ----
+  edFileSelect.addEventListener("change", () => openFile(edFileSelect.value));
+  edArea.addEventListener("input", () => {
+    setDirty(true);
+    edStatus.textContent = edCurrentRel ? `${edCurrentRel} • kaydedilmedi` : "Düzenleniyor…";
+    updateGutterAndHighlight();
+    updateCursorPos();
+  });
+  edArea.addEventListener("scroll", syncScroll);
+  edArea.addEventListener("click", updateCursorPos);
+  edArea.addEventListener("keyup", updateCursorPos);
+  edArea.addEventListener("keydown", e => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const s = edArea.selectionStart, end = edArea.selectionEnd;
+      edArea.value = edArea.value.slice(0, s) + "  " + edArea.value.slice(end);
+      edArea.selectionStart = edArea.selectionEnd = s + 2;
+      setDirty(true);
+      updateGutterAndHighlight();
+      updateCursorPos();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      saveFile();
+    }
+  });
+  window.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      saveFile();
+    }
+  });
+
+  document.getElementById("edSaveBtn").addEventListener("click", saveFile);
+  document.getElementById("edRefreshBtn").addEventListener("click", async () => {
+    await syncTheme();
+    await refreshFiles(edCurrentRel);
+  });
+  document.getElementById("edNewBtn").addEventListener("click", async () => {
+    const name = prompt("Yeni dosya yolu (ör. src/app.py):");
+    if (!name || !name.trim()) return;
+    const rel = name.trim();
+    try {
+      const res = await fetch("/api/file/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel, content: "" })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        await refreshFiles(rel);
+        edArea.focus();
+      } else {
+        showToast(data.error || "Oluşturulamadı.");
+      }
+    } catch {
+      showToast("Oluşturulamadı.");
+    }
+  });
+
+  // Sync theme whenever window regains focus
+  window.addEventListener("focus", syncTheme);
+
+  // Initial load (+ optional ?file=rel query param)
+  const initRel = new URLSearchParams(window.location.search).get("file") || "";
+  (async () => {
+    await syncTheme();
+    await refreshFiles(initRel);
+    updateGutterAndHighlight();
+  })();
+})();
+</script>
+</body>
+</html>

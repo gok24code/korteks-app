@@ -15,6 +15,7 @@ mkdir -p "$ICONSET_DIR"
 # Bundle backend & UI inside the .app so DMG installs work standalone for any user
 cp "$DIR/../scripts/jarvis_brain_app.py" "$RES_DIR/scripts/jarvis_brain_app.py"
 cp "$DIR/../resources/index.html" "$RES_DIR/resources/index.html"
+cp "$DIR/../resources/editor.html" "$RES_DIR/resources/editor.html"
 
 # Generate 1024x1024 precision obsidian/tungsten app icon
 swift "$DIR/generate_icon.swift" "$ICON_PNG"

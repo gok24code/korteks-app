@@ -3,11 +3,14 @@ import Cocoa
 import Speech
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var editorWindow: NSWindow?
+    private var editorWebView: WKWebView?
     private var backendProcess: Process?
     private let baseURL = URL(string: "http://127.0.0.1:8765")!
+    private let editorURL = URL(string: "http://127.0.0.1:8765/editor")!
     private let healthURL = URL(string: "http://127.0.0.1:8765/api/health")!
 
     // Native macOS speech recognition + enhanced TTS + silence auto-send
@@ -33,7 +36,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return true
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSWindow else { return }
+        if closed == editorWindow {
+            editorWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "windowControl")
+            editorWebView = nil
+            editorWindow = nil
+        } else if closed == window {
+            editorWindow?.close()
+            NSApp.terminate(nil)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -111,6 +126,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     }
                 } else if action == "zoom" {
                     window.performZoom(nil)
+                } else if action == "openEditor" {
+                    openEditorWindow()
+                } else if action == "dragEditor" {
+                    if let event = NSApp.currentEvent {
+                        editorWindow?.performDrag(with: event)
+                    }
+                } else if action == "zoomEditor" {
+                    editorWindow?.performZoom(nil)
                 } else if action == "pickFolder" {
                     pickFolder()
                 } else if action == "getWindowSize" {
@@ -129,6 +152,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     window.backgroundColor = color
                     let isLight = (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114) > 0.55
                     window.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+                } else if action == "setEditorBackground",
+                          let hex = dict["hex"] as? String,
+                          let color = hexColor(hex) {
+                    editorWindow?.backgroundColor = color
+                    let isLight = (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114) > 0.55
+                    editorWindow?.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
                 }
             }
             return
@@ -382,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Ayarlar…", action: #selector(openSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Kod Editörü", action: #selector(openEditorWindow), keyEquivalent: "e")
         appMenu.addItem(withTitle: "Yenile", action: #selector(reloadPage), keyEquivalent: "r")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Korteks'i Gizle", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -441,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.minSize = NSSize(width: 560, height: 520)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(srgbRed: 0.027, green: 0.031, blue: 0.039, alpha: 1.0)
+        window.delegate = self
         window.center()
 
         let contentController = WKUserContentController()
@@ -465,7 +496,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     @objc private func reloadPage() {
-        webView.reloadFromOrigin()
+        if NSApp.keyWindow == editorWindow {
+            editorWebView?.reloadFromOrigin()
+        } else {
+            webView.reloadFromOrigin()
+        }
+    }
+
+    @objc private func openEditorWindow() {
+        if let ew = editorWindow {
+            ew.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let rect = NSRect(x: 0, y: 0, width: 1020, height: 700)
+        let ew = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        ew.title = "Korteks Kod"
+        ew.titleVisibility = .hidden
+        ew.titlebarAppearsTransparent = true
+        ew.isMovableByWindowBackground = false
+        ew.collectionBehavior = [.fullScreenPrimary]
+        ew.minSize = NSSize(width: 620, height: 420)
+        ew.appearance = window.appearance
+        ew.backgroundColor = window.backgroundColor
+        ew.isReleasedWhenClosed = false
+        ew.delegate = self
+        if !ew.setFrameUsingName("KorteksEditorWindow") {
+            ew.center()
+        } else if ew.frame.width < 620 || ew.frame.height < 420 {
+            ew.setContentSize(NSSize(width: 1020, height: 700))
+            ew.center()
+        }
+        ew.setFrameAutosaveName("KorteksEditorWindow")
+
+        let contentController = WKUserContentController()
+        contentController.add(self, name: "windowControl")
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController = contentController
+
+        let wv = WKWebView(frame: ew.contentView!.bounds, configuration: config)
+        wv.autoresizingMask = [.width, .height]
+        wv.navigationDelegate = self
+        wv.setValue(false, forKey: "drawsBackground")
+
+        ew.contentView?.addSubview(wv)
+        editorWindow = ew
+        editorWebView = wv
+
+        var req = URLRequest(url: editorURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        wv.load(req)
+
+        ew.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func toggleFullScreen() {

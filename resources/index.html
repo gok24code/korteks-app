@@ -1623,12 +1623,10 @@
   });
 
   function toggleEditor() {
-    const opening = !editorPanel.classList.contains("open");
-    closeAllDrawers();
-    if (opening) {
-      editorPanel.classList.add("open");
-      editorBtn.classList.add("active");
-      refreshEditorFiles(edCurrentRel);
+    if (window.webkit?.messageHandlers?.windowControl) {
+      window.webkit.messageHandlers.windowControl.postMessage("openEditor");
+    } else {
+      window.open("/editor", "_blank", "noopener");
     }
   }
   editorBtn.addEventListener("click", toggleEditor);

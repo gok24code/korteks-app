@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Tuple
 CONFIG_ROOT = Path.home() / ".gemini" / "config"
 APP_ROOT = Path(__file__).resolve().parent.parent
 HTML_PATH = APP_ROOT / "resources" / "index.html"
+EDITOR_HTML_PATH = APP_ROOT / "resources" / "editor.html"
 GEMINI_MD = CONFIG_ROOT / "GEMINI.md"
 SKILLS_DIR = CONFIG_ROOT / "skills"
 MEMORY_DIR = SKILLS_DIR / "jarvis-hafiza" / "resources"
@@ -1400,6 +1401,18 @@ class BrainHandler(BaseHTTPRequestHandler):
                 pass
             finally:
                 hub.unsubscribe(q)
+            return
+        if path == "/editor":
+            if not EDITOR_HTML_PATH.exists():
+                self._send_json(404, {"error": "editor.html not found"})
+                return
+            body = EDITOR_HTML_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path in ("/", "/index.html"):
             if not HTML_PATH.exists():
