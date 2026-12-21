@@ -364,28 +364,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func setupMenu() {
         let mainMenu = NSMenu()
+
+        // App Menu
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
-
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Ayarlar…", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(withTitle: "Yenile", action: #selector(reloadPage), keyEquivalent: "r")
-        appMenu.addItem(withTitle: "Tam Ekran", action: #selector(toggleFullScreen), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "Jarvis Brain'den Çık", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Korteks'i Gizle", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthersItem = appMenu.addItem(withTitle: "Diğerlerini Gizle", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Tümünü Göster", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Korteks'ten Çık", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
-        // Standard Edit menu so Cmd+C / Cmd+V / Cmd+A work inside prompt input!
+        // Standard Edit menu so Cmd+C / Cmd+V / Cmd+A / Cmd+Z work inside editor & prompt input
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
         let editMenu = NSMenu(title: "Düzenle")
         editMenu.addItem(withTitle: "Geri Al", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Yinele", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(NSMenuItem.separator())
         editMenu.addItem(withTitle: "Kes", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Kopyala", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Yapıştır", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Tümünü Seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
+
+        // Standard Window menu so Cmd+W / Cmd+M / Shift+Cmd+M / Ctrl+Cmd+F work everywhere
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Pencere")
+        windowMenu.addItem(withTitle: "Kapat", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Küçült", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let zoomItem = windowMenu.addItem(withTitle: "Büyüt", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "m")
+        zoomItem.keyEquivalentModifierMask = [.command, .shift]
+        let fullScreenItem = windowMenu.addItem(withTitle: "Tam Ekran", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreenItem.keyEquivalentModifierMask = [.command, .control]
+        windowMenu.addItem(NSMenuItem.separator())
+        windowMenu.addItem(withTitle: "Tümünü Öne Getir", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        NSApp.windowsMenu = windowMenu
 
         NSApp.mainMenu = mainMenu
     }
@@ -403,6 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = false
+        window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 560, height: 520)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(srgbRed: 0.027, green: 0.031, blue: 0.039, alpha: 1.0)
@@ -448,7 +471,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func startBackendIfNeeded() {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let script = "\(home)/.gemini/config/skills/jarvis-brain/scripts/jarvis_brain_app.py"
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("scripts/jarvis_brain_app.py").path
+        let fallback = "\(home)/.gemini/config/skills/jarvis-brain/scripts/jarvis_brain_app.py"
+        let script = (bundled != nil && FileManager.default.fileExists(atPath: bundled!)) ? bundled! : fallback
         guard FileManager.default.fileExists(atPath: script) else { return }
 
         let proc = Process()
@@ -460,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             try proc.run()
             backendProcess = proc
         } catch {
-            NSLog("Failed to spawn Jarvis Brain backend: \(error)")
+            NSLog("Failed to spawn Korteks backend: \(error)")
         }
     }
 

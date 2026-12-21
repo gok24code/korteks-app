@@ -33,8 +33,16 @@ MEMORY_DIR = SKILLS_DIR / "jarvis-hafiza" / "resources"
 SISTEM_DIR = SKILLS_DIR / "jarvis-sistem"
 TODO_FILE = MEMORY_DIR / "todo-state.md"
 PROJECTS_FILE = MEMORY_DIR / "projects.md"
-STATE_FILE = APP_ROOT / "resources" / "state.json"
-HISTORY_FILE = APP_ROOT / "resources" / "conversations.json"
+STATE_FILE = (
+    (Path.home() / ".korteks" / "state.json")
+    if ".app/Contents/Resources" in str(APP_ROOT) and not (Path.home() / ".gemini" / "config" / "skills" / "jarvis-brain" / "resources" / "state.json").exists()
+    else (
+        (Path.home() / ".gemini" / "config" / "skills" / "jarvis-brain" / "resources" / "state.json")
+        if ".app/Contents/Resources" in str(APP_ROOT)
+        else (APP_ROOT / "resources" / "state.json")
+    )
+)
+HISTORY_FILE = STATE_FILE.parent / "conversations.json"
 AGY_BIN = Path.home() / ".local" / "bin" / "agy"
 FORBIDDEN_ROOTS = ("/", "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/Applications", "/var")
 
@@ -1610,8 +1618,10 @@ def _is_running(host: str, port: int) -> bool:
 
 
 def _open_app_window(url: str) -> None:
-    for bundle_name in ("Korteks.app", "Jarvis Brain.app"):
-        native_app = APP_ROOT / "native" / bundle_name
+    for native_app in (
+        Path("/Applications/Korteks.app"),
+        APP_ROOT / "native" / "Korteks.app",
+    ):
         if _safe_exists(native_app):
             subprocess.Popen(
                 ["open", str(native_app)],

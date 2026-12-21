@@ -4,6 +4,7 @@ resources/conversations.json
 resources/backups/
 
 # Build artifacts
+native/Korteks.app/
 native/Jarvis Brain.app/
 native/AppIcon.iconset/
 native/icon_1024.png

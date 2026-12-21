@@ -8,9 +8,13 @@ RES_DIR="$APP_BUNDLE/Contents/Resources"
 ICONSET_DIR="$DIR/AppIcon.iconset"
 ICON_PNG="$DIR/icon_1024.png"
 
-mkdir -p "$MACOS_DIR" "$RES_DIR"
+mkdir -p "$MACOS_DIR" "$RES_DIR/scripts" "$RES_DIR/resources"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
+
+# Bundle backend & UI inside the .app so DMG installs work standalone for any user
+cp "$DIR/../scripts/jarvis_brain_app.py" "$RES_DIR/scripts/jarvis_brain_app.py"
+cp "$DIR/../resources/index.html" "$RES_DIR/resources/index.html"
 
 # Generate 1024x1024 precision obsidian/tungsten app icon
 swift "$DIR/generate_icon.swift" "$ICON_PNG"

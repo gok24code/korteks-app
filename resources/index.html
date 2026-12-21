@@ -282,23 +282,41 @@
     transform: translateX(0); opacity: 1; pointer-events: auto;
   }
   .ed-split {
-    flex: 1; display: flex; gap: 10px; min-height: 0;
+    flex: 1; display: flex; gap: 0; min-height: 0;
+  }
+  .ed-resizer {
+    width: 10px; flex-shrink: 0; cursor: col-resize; position: relative;
+    touch-action: none; user-select: none;
+  }
+  .ed-resizer::after {
+    content: ""; position: absolute; left: 50%; top: 10px; bottom: 10px;
+    width: 2px; border-radius: 2px; transform: translateX(-50%);
+    background: transparent; transition: background 0.14s ease;
+  }
+  .ed-resizer:hover::after, .ed-resizer.dragging::after {
+    background: var(--accent);
   }
   .ed-tree {
-    width: 176px; flex-shrink: 0; overflow-y: auto;
+    width: 204px; flex-shrink: 0; overflow-y: auto; overflow-x: hidden;
     border: 1px solid var(--border-soft); border-radius: 12px;
     background: rgba(128,128,128,0.05); padding: 6px;
     display: flex; flex-direction: column; gap: 1px;
   }
   .tree-dir {
-    font-family: var(--sans); font-size: 11px; font-weight: 600;
+    flex-shrink: 0; font-family: var(--sans); font-size: 11px; font-weight: 600;
     color: var(--muted); padding: 4px 6px; border-radius: 6px;
     cursor: pointer; user-select: none; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis;
   }
   .tree-dir:hover { color: var(--ink); background: rgba(128,128,128,0.10); }
+  .tree-dir.open { color: var(--ink); }
+  .tree-children {
+    display: flex; flex-direction: column; gap: 1px; flex-shrink: 0;
+    margin-left: 10px; padding-left: 5px;
+    border-left: 1px solid var(--border-soft);
+  }
   .tree-file {
-    font-family: var(--mono); font-size: 10.5px; color: var(--ink);
+    flex-shrink: 0; font-family: var(--mono); font-size: 10.5px; color: var(--ink);
     padding: 4px 8px; border-radius: 6px; cursor: pointer;
     border: none; background: transparent; text-align: left;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -341,7 +359,7 @@
     font-size: 11px; padding: 6px 9px; outline: none;
   }
   .ed-wrap {
-    flex: 1; display: flex; overflow: hidden;
+    flex: 1; min-width: 140px; display: flex; overflow: hidden;
     border-radius: 12px; border: 1px solid var(--border-soft);
     background: rgba(0, 0, 0, 0.26);
   }
@@ -579,8 +597,9 @@
       <button class="cmd-btn" id="edRefreshBtn" title="Yenile">↻</button>
       <button class="cmd-btn run" id="edSaveBtn" title="Kaydet (Cmd+S)">Kaydet</button>
     </div>
-    <div class="ed-split">
+    <div class="ed-split" id="edSplit">
       <div class="ed-tree" id="edTree"></div>
+      <div class="ed-resizer" id="edResizer" title="Sürükleyerek boyutlandır · çift tıkla: sıfırla"></div>
       <div class="ed-wrap">
         <div class="ed-gutter" id="edGutter">1</div>
         <textarea class="ed-textarea" id="edArea" spellcheck="false" placeholder="Düzenlemek için soldan bir dosya seçin veya '+ Yeni' ile oluşturun…"></textarea>
@@ -1370,44 +1389,76 @@
   const edGutter = document.getElementById("edGutter");
   const edStatus = document.getElementById("edStatus");
   const edHeader = document.getElementById("edHeader");
-  const collapsedDirs = new Set();
+  const expandedDirs = new Set();
   let edFilesCache = [];
+  let edLastFolder = "";
   let edCurrentRel = "";
   let edDirty = false;
 
+  function expandParents(rel) {
+    const parts = rel.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      expandedDirs.add(acc);
+    }
+  }
+
   function renderEditorTree() {
     edTree.innerHTML = "";
-    const groups = new Map();
+    const root = { dirs: new Map(), files: [] };
     edFilesCache.forEach(f => {
-      const idx = f.rel.lastIndexOf("/");
-      const dir = idx === -1 ? "" : f.rel.slice(0, idx);
-      if (!groups.has(dir)) groups.set(dir, []);
-      groups.get(dir).push(f);
+      const parts = f.rel.split("/").filter(Boolean);
+      let node = root;
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        const seg = parts[i];
+        acc = acc ? `${acc}/${seg}` : seg;
+        if (!node.dirs.has(seg)) {
+          node.dirs.set(seg, { name: seg, path: acc, dirs: new Map(), files: [] });
+        }
+        node = node.dirs.get(seg);
+      }
+      node.files.push(f);
     });
-    const dirs = Array.from(groups.keys()).sort();
-    dirs.forEach(dir => {
-      if (dir) {
+
+    function renderNode(node, container) {
+      const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
+      sortedDirs.forEach(dirNode => {
+        const isOpen = expandedDirs.has(dirNode.path);
         const dEl = document.createElement("div");
-        dEl.className = "tree-dir";
-        const isClosed = collapsedDirs.has(dir);
-        dEl.textContent = (isClosed ? "▸ " : "▾ ") + dir;
+        dEl.className = "tree-dir" + (isOpen ? " open" : "");
+        dEl.textContent = (isOpen ? "▾ " : "▸ ") + dirNode.name;
+        dEl.title = dirNode.path;
         dEl.onclick = () => {
-          if (isClosed) collapsedDirs.delete(dir); else collapsedDirs.add(dir);
+          if (expandedDirs.has(dirNode.path)) expandedDirs.delete(dirNode.path);
+          else expandedDirs.add(dirNode.path);
           renderEditorTree();
         };
-        edTree.appendChild(dEl);
-        if (isClosed) return;
-      }
-      groups.get(dir).forEach(f => {
+        container.appendChild(dEl);
+        if (isOpen) {
+          const childWrap = document.createElement("div");
+          childWrap.className = "tree-children";
+          renderNode(dirNode, childWrap);
+          container.appendChild(childWrap);
+        }
+      });
+
+      const sortedFiles = node.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+      sortedFiles.forEach(f => {
         const b = document.createElement("button");
         b.className = "tree-file" + (f.rel === edCurrentRel ? " active" : "");
-        b.style.paddingLeft = dir ? "18px" : "8px";
         b.textContent = f.name;
         b.title = f.rel;
-        b.onclick = () => { edFileSelect.value = f.rel; openEditorFile(f.rel); };
-        edTree.appendChild(b);
+        b.onclick = () => {
+          edFileSelect.value = f.rel;
+          openEditorFile(f.rel);
+        };
+        container.appendChild(b);
       });
-    });
+    }
+
+    renderNode(root, edTree);
   }
 
   function updateGutter() {
@@ -1424,6 +1475,10 @@
       const res = await fetch("/api/files");
       const data = await res.json();
       edHeader.textContent = data.folderName ? `Kod · ${data.folderName}` : "Kod Editörü";
+      if (data.folderName && data.folderName !== edLastFolder) {
+        expandedDirs.clear();
+        edLastFolder = data.folderName;
+      }
       if (!data.ok || !(data.files || []).length) {
         edFilesCache = [];
         edTree.innerHTML = "";
@@ -1431,7 +1486,6 @@
         return;
       }
       edFilesCache = data.files;
-      renderEditorTree();
       data.files.forEach(f => {
         const opt = document.createElement("option");
         opt.value = f.rel;
@@ -1439,6 +1493,8 @@
         edFileSelect.appendChild(opt);
       });
       const pick = selectRel || (edCurrentRel && data.files.some(f => f.rel === edCurrentRel) ? edCurrentRel : "");
+      if (pick) expandParents(pick);
+      renderEditorTree();
       if (pick) {
         edFileSelect.value = pick;
         await openEditorFile(pick);
@@ -1457,6 +1513,7 @@
       const data = await res.json();
       if (!data.ok) { edStatus.textContent = data.error || "Açılamadı."; return; }
       edCurrentRel = rel;
+      expandParents(rel);
       edArea.value = data.content || "";
       edDirty = false;
       updateGutter();
@@ -1485,6 +1542,49 @@
     } catch {
       edStatus.textContent = "Kayıt hatası.";
     }
+  }
+
+  // Resizable splitter between file tree and code editor
+  const edSplit = document.getElementById("edSplit");
+  const edResizer = document.getElementById("edResizer");
+  const DEFAULT_TREE_WIDTH = 204;
+  function setTreeWidth(px, persist = false) {
+    const splitW = edSplit.getBoundingClientRect().width || 640;
+    const maxW = Math.max(120, Math.min(460, splitW - 160));
+    const clamped = Math.round(Math.max(110, Math.min(maxW, px)));
+    edTree.style.width = clamped + "px";
+    if (persist) {
+      try { localStorage.setItem("korteks_tree_width", String(clamped)); } catch {}
+    }
+  }
+  try {
+    const savedTreeW = Number(localStorage.getItem("korteks_tree_width"));
+    if (savedTreeW >= 110 && savedTreeW <= 460) edTree.style.width = savedTreeW + "px";
+  } catch {}
+  if (edResizer) {
+    let dragging = false;
+    edResizer.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      dragging = true;
+      edResizer.classList.add("dragging");
+      edResizer.setPointerCapture?.(e.pointerId);
+      document.body.style.cursor = "col-resize";
+    });
+    window.addEventListener("pointermove", e => {
+      if (!dragging) return;
+      const rect = edSplit.getBoundingClientRect();
+      setTreeWidth(e.clientX - rect.left, false);
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      edResizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      setTreeWidth(edTree.getBoundingClientRect().width, true);
+    };
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    edResizer.addEventListener("dblclick", () => setTreeWidth(DEFAULT_TREE_WIDTH, true));
   }
 
   edFileSelect.addEventListener("change", () => openEditorFile(edFileSelect.value));
