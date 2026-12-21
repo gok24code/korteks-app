@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var recognitionTask: SFSpeechRecognitionTask?
     private let synthesizer = AVSpeechSynthesizer()
     private var isListening = false
+    private var hasInputTap = false
     private var autoSendEnabled = true
     private var selectedVoiceId = ""
     private var lastTranscript = ""
@@ -37,7 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         stopSpeaking()
-        stopListening(emitDone: false)
+        if isListening || hasInputTap || audioEngine.isRunning {
+            stopListening(emitDone: false)
+        }
         if let proc = backendProcess, proc.isRunning {
             proc.terminate()
         }
@@ -277,7 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
+        if hasInputTap {
+            inputNode.removeTap(onBus: 0)
+            hasInputTap = false
+        }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
             // Compute lightweight RMS level for the amber ring pulse
@@ -291,11 +297,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             let rms = min(1.0, sqrt(sum / Float(max(1, n / 4))) * 6.0)
             self?.sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(\(String(format: "%.3f", rms)));")
         }
+        hasInputTap = true
 
         audioEngine.prepare()
         do {
             try audioEngine.start()
         } catch {
+            inputNode.removeTap(onBus: 0)
+            hasInputTap = false
             sendJS("window.__jarvisVoiceError && window.__jarvisVoiceError(\(jsonString("Mikrofon başlatılamadı: \(error.localizedDescription)")));")
             return
         }
@@ -349,7 +358,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if hasInputTap {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            hasInputTap = false
+        }
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
