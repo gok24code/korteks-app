@@ -247,7 +247,7 @@ def _public_state() -> Dict[str, Any]:
     return {
         "hasLastDir": bool(last_dir),
         "lastProject": last_name,
-        "lastMode": st.get("lastMode") if st.get("lastMode") in ("plan", "sandbox") else "plan",
+        "lastMode": st.get("lastMode") if st.get("lastMode") in ("plan", "sandbox", "auto") else "plan",
         "recent": recent_public,
         "settings": settings,
     }
@@ -988,6 +988,38 @@ class AgentRunner:
         self._emit_status()
         return True, "Yüklendi"
 
+    @staticmethod
+    def _pick_auto_allow_option(options: List[Dict[str, str]]) -> str:
+        for preferred in ("allow_always", "allow_once"):
+            for opt in options:
+                if str(opt.get("kind") or "").lower() == preferred:
+                    return str(opt["optionId"])
+        for opt in options:
+            kind = str(opt.get("kind") or "").lower()
+            name = str(opt.get("name") or "").lower()
+            if "allow" in kind or ("reject" not in kind and "deny" not in name and "reject" not in name):
+                return str(opt["optionId"])
+        return "allow_once"
+
+    def set_mode(self, mode: str) -> None:
+        clean_mode = mode if mode in ("plan", "sandbox", "auto") else "plan"
+        pending_to_approve: Tuple[str, str, str] | None = None
+        with self._lock:
+            self.mode = clean_mode
+            if clean_mode == "auto" and self._pending_perm is not None:
+                opts = self._pending_perm.get("options") or []
+                chosen = self._pick_auto_allow_option(opts)
+                pending_to_approve = (
+                    str(self._pending_perm.get("id") or ""),
+                    chosen,
+                    str(self._pending_perm.get("title") or "İzin"),
+                )
+        if pending_to_approve and pending_to_approve[0]:
+            ok, _ = self.resolve_permission(pending_to_approve[0], pending_to_approve[1])
+            if ok:
+                self._append_log(f"[oto-onay] {pending_to_approve[2]}")
+        self._emit_status()
+
     def resolve_permission(self, request_id: Any, option_id: str | None) -> Tuple[bool, str]:
         with self._lock:
             proc = self._proc
@@ -1142,6 +1174,24 @@ class AgentRunner:
                                 "name": str(opt.get("name") or opt["optionId"]),
                                 "kind": str(opt.get("kind") or ""),
                             })
+                    with self._lock:
+                        auto_approve = self.mode == "auto"
+                    if auto_approve:
+                        chosen_id = self._pick_auto_allow_option(options)
+                        try:
+                            self._send_rpc(proc, {
+                                "jsonrpc": "2.0",
+                                "id": msg_id,
+                                "result": {"outcome": {"outcome": "selected", "optionId": chosen_id}},
+                            })
+                            log_msg = f"[oto-onay] {title}"
+                            if detail:
+                                log_msg += f" · {_sanitize_text(detail)}"
+                            self._append_log(log_msg)
+                            _get_hub().broadcast("permission_resolved", {"id": msg_id, "auto": True})
+                        except Exception as exc:
+                            self._append_log(f"[oto-onay hata] {exc}")
+                        continue
                     req_uid = f"perm-{int(time.time() * 1000)}-{msg_id}"
                     perm_obj = {
                         "id": req_uid,
@@ -1183,7 +1233,7 @@ class AgentRunner:
         if target is None:
             return False, err, 400
 
-        clean_mode = mode if mode in ("plan", "sandbox") else "plan"
+        clean_mode = mode if mode in ("plan", "sandbox", "auto") else "plan"
         st = _record_dir(str(target))
         st["lastMode"] = clean_mode
         _save_state(st)
@@ -1441,8 +1491,9 @@ class BrainHandler(BaseHTTPRequestHandler):
 
         if path == "/api/state":
             st = _load_state()
-            if "mode" in body and body["mode"] in ("plan", "sandbox"):
+            if "mode" in body and body["mode"] in ("plan", "sandbox", "auto"):
                 st["lastMode"] = body["mode"]
+                RUNNER.set_mode(body["mode"])
             if isinstance(body.get("settings"), dict):
                 cur = st.get("settings") if isinstance(st.get("settings"), dict) else {}
                 inc = body["settings"]

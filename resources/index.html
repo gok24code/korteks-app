@@ -228,6 +228,9 @@
   .cmd-btn.active {
     color: #0b0c0f; background: var(--accent); font-weight: 600;
   }
+  .cmd-btn.auto {
+    color: #052e16; background: #4ade80; font-weight: 600;
+  }
   .cmd-btn.run {
     background: var(--accent-soft); color: var(--accent); font-weight: 600;
   }
@@ -553,7 +556,7 @@
         <div class="dir-menu" id="dirMenu"></div>
         <button class="cmd-btn cmd-dir" id="dirBtn" title="Proje veya klasör seç">Klasör</button>
       </div>
-      <button class="cmd-btn" id="modeBtn" title="Plan: salt okunur | Build: sandbox düzenleme">Plan</button>
+      <button class="cmd-btn" id="modeBtn" title="Plan: salt okunur | Build: izin sorarak düzenle | Oto: tüm izinleri otomatik onayla">Plan</button>
       <button class="cmd-btn" id="logBtn">Log</button>
       <button class="cmd-btn run" id="runBtn">Çalıştır</button>
     </div>
@@ -1973,7 +1976,40 @@
       };
       permActions.appendChild(btn);
     });
+    const autoBtn = document.createElement("button");
+    autoBtn.className = "perm-btn allow";
+    autoBtn.textContent = "Oto Mod & Onayla";
+    autoBtn.title = "Tüm sonraki izin isteklerini otomatik onayla";
+    autoBtn.onclick = async () => {
+      permCard.classList.remove("open");
+      updateModeUI("auto");
+      try {
+        await fetch("/api/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "auto" })
+        });
+        showToast("Otomatik onay modu açıldı.");
+      } catch {}
+    };
+    permActions.appendChild(autoBtn);
     permCard.classList.add("open");
+  }
+
+  function updateModeUI(mode) {
+    cmdMode = (mode === "sandbox" || mode === "auto") ? mode : "plan";
+    if (cmdMode === "plan") {
+      modeBtn.textContent = "Plan";
+      modeBtn.classList.remove("active", "auto");
+    } else if (cmdMode === "sandbox") {
+      modeBtn.textContent = "Build";
+      modeBtn.classList.add("active");
+      modeBtn.classList.remove("auto");
+    } else {
+      modeBtn.textContent = "Oto";
+      modeBtn.classList.remove("active");
+      modeBtn.classList.add("auto");
+    }
   }
 
   function applySavedState(st) {
@@ -1985,10 +2021,8 @@
       dirBtn.textContent = targetDirName;
       dirBtn.classList.add("active");
     }
-    if (st.lastMode === "plan" || st.lastMode === "sandbox") {
-      cmdMode = st.lastMode;
-      modeBtn.textContent = cmdMode === "plan" ? "Plan" : "Build";
-      modeBtn.classList.toggle("active", cmdMode === "sandbox");
+    if (st.lastMode === "plan" || st.lastMode === "sandbox" || st.lastMode === "auto") {
+      updateModeUI(st.lastMode);
     }
     if (st.settings) {
       settings = { ...settings, ...st.settings };
@@ -2173,10 +2207,10 @@
   window.addEventListener("click", () => dirMenu.classList.remove("open"));
   dirMenu.addEventListener("click", e => e.stopPropagation());
   modeBtn.addEventListener("click", async () => {
-    cmdMode = cmdMode === "plan" ? "sandbox" : "plan";
-    modeBtn.textContent = cmdMode === "plan" ? "Plan" : "Build";
-    modeBtn.classList.toggle("active", cmdMode === "sandbox");
-    try { await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: cmdMode }) }); } catch {}
+    const next = cmdMode === "plan" ? "sandbox" : (cmdMode === "sandbox" ? "auto" : "plan");
+    updateModeUI(next);
+    if (next === "auto") showToast("Oto mod: tüm izinler otomatik onaylanır.");
+    try { await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: next }) }); } catch {}
   });
   logBtn.addEventListener("click", () => agentLog.classList.toggle("open"));
   document.getElementById("closeLog").addEventListener("click", () => agentLog.classList.remove("open"));
