@@ -1,9 +1,11 @@
 import AVFoundation
 import Cocoa
+import CoreVideo
 import Speech
+import Vision
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, AVSpeechSynthesizerDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var editorWindow: NSWindow?
@@ -19,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let synthesizer = AVSpeechSynthesizer()
+    private var speechQueue: [String] = []
+    private var activeVoice: AVSpeechSynthesisVoice?
     private var isListening = false
     private var hasInputTap = false
     private var autoSendEnabled = true
@@ -28,9 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var lastSpeechDate = Date.distantPast
     private var lastLevelEmitDate = Date.distantPast
     private var silenceTimer: Timer?
+    private let handTracker = NativeHandTracker()
+    private var lastHandPushAt: CFTimeInterval = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        synthesizer.delegate = self
         setupMenu()
         setupWindow()
         ensureBackendAndLoad()
@@ -48,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             editorWebView = nil
             editorWindow = nil
         } else if closed == window {
+            handTracker.stop()
             editorWindow?.close()
             NSApp.terminate(nil)
         }
@@ -170,6 +178,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
 
+        if message.name == "handControl" {
+            if let action = message.body as? String {
+                if action == "start" {
+                    startNativeHandTracking()
+                } else if action == "stop" {
+                    handTracker.stop()
+                    sendJS("window.__korteksHandStatus && window.__korteksHandStatus('stopped');")
+                }
+            }
+            return
+        }
+
         if message.name == "voiceControl" {
             if let action = message.body as? String {
                 if action == "start" {
@@ -235,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             ?? AVSpeechSynthesisVoice(language: "en-US")
     }
 
-    private func splitIntoSpeechChunks(_ text: String, maxLen: Int = 460) -> [String] {
+    private func splitIntoSpeechChunks(_ text: String, maxLen: Int = 260) -> [String] {
         if text.count <= maxLen { return [text] }
         var chunks: [String] = []
         var current = ""
@@ -274,18 +294,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         stopSpeaking()
-        // Queue sentence-sized utterances so long responses play completely without truncation
-        let voice = bestVoice()
-        for chunk in splitIntoSpeechChunks(trimmed) {
-            let utterance = AVSpeechUtterance(string: chunk)
-            utterance.voice = voice
-            utterance.rate = 0.50
-            utterance.pitchMultiplier = 1.0
-            synthesizer.speak(utterance)
+        // Feed chunks strictly one-by-one via AVSpeechSynthesizerDelegate so Enhanced/Premium voices never truncate long replies
+        activeVoice = bestVoice()
+        speechQueue = splitIntoSpeechChunks(trimmed, maxLen: 260)
+        speakNextChunk()
+    }
+
+    private func speakNextChunk() {
+        guard !speechQueue.isEmpty else { return }
+        let next = speechQueue.removeFirst()
+        let utterance = AVSpeechUtterance(string: next)
+        utterance.voice = activeVoice ?? bestVoice()
+        utterance.rate = 0.50
+        utterance.pitchMultiplier = 1.0
+        synthesizer.speak(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { [weak self] in
+            self?.speakNextChunk()
         }
     }
 
     private func stopSpeaking() {
+        speechQueue.removeAll()
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -421,6 +453,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 sum += ch[i] * ch[i]
             }
             let rms = min(1.0, sqrt(sum / Float(max(1, n / 4))) * 6.0)
+            if rms > 0.085 && !self.lastTranscript.isEmpty {
+                // Keep extending lastSpeechDate while user is actively speaking so pauses between words never cut off
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.isListening else { return }
+                    self.lastSpeechDate = Date()
+                }
+            }
             self.sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(\(String(format: "%.3f", rms)));")
         }
         hasInputTap = true
@@ -442,13 +481,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"listening\");")
         startRecognitionTask(with: recognizer)
 
-        // Silence detector: auto-send only after a relaxed 2.8s pause so mid-sentence breaths never cut off
+        // Silence detector: auto-send only after a relaxed 4.2s of true silence (both transcript & mic RMS)
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.isListening, self.autoSendEnabled else { return }
             let spoken = self.lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !spoken.isEmpty, self.lastSpeechDate != Date.distantPast else { return }
-            if Date().timeIntervalSince(self.lastSpeechDate) >= 2.8 {
+            if Date().timeIntervalSince(self.lastSpeechDate) >= 4.2 {
                 let finalPrompt = spoken
                 self.stopListening(emitDone: true)
                 self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
@@ -555,6 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let contentController = WKUserContentController()
         contentController.add(self, name: "windowControl")
         contentController.add(self, name: "voiceControl")
+        contentController.add(self, name: "handControl")
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -669,6 +709,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    private func startNativeHandTracking() {
+        handTracker.onFrame = { [weak self] payload in
+            guard let self = self else { return }
+            let now = CACurrentMediaTime()
+            if now - self.lastHandPushAt < 0.028 { return }
+            self.lastHandPushAt = now
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            self.sendJS("window.__korteksHandUpdate && window.__korteksHandUpdate(\(json));")
+        }
+        handTracker.onStatus = { [weak self] status in
+            self?.sendJS("window.__korteksHandStatus && window.__korteksHandStatus('\(status)');")
+        }
+        handTracker.start()
+    }
+
     private func ensureBackendAndLoad(attempt: Int = 0) {
         checkHealth { [weak self] ok in
             guard let self = self else { return }
@@ -687,6 +743,177 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 }
             }
         }
+    }
+}
+
+final class NativeHandTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private let queue = DispatchQueue(label: "com.gok24code.korteks.hand", qos: .userInteractive)
+    private var session: AVCaptureSession?
+    private let handRequest: VNDetectHumanHandPoseRequest = {
+        let req = VNDetectHumanHandPoseRequest()
+        req.maximumHandCount = 1
+        return req
+    }()
+    private var running = false
+    var onFrame: (([String: Any]) -> Void)?
+    var onStatus: ((String) -> Void)?
+
+    func start() {
+        let auth = AVCaptureDevice.authorizationStatus(for: .video)
+        if auth == .authorized {
+            beginSession()
+        } else if auth == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                if granted {
+                    self?.beginSession()
+                } else {
+                    self?.onStatus?("denied")
+                }
+            }
+        } else {
+            onStatus?("denied")
+        }
+    }
+
+    private func beginSession() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.running { return }
+            guard let device = AVCaptureDevice.default(for: .video) else {
+                self.onStatus?("no_camera")
+                return
+            }
+            let sess = AVCaptureSession()
+            sess.beginConfiguration()
+            sess.sessionPreset = .vga640x480
+            guard let input = try? AVCaptureDeviceInput(device: device), sess.canAddInput(input) else {
+                sess.commitConfiguration()
+                self.onStatus?("error")
+                return
+            }
+            sess.addInput(input)
+            let output = AVCaptureVideoDataOutput()
+            output.alwaysDiscardsLateVideoFrames = true
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            output.setSampleBufferDelegate(self, queue: self.queue)
+            if sess.canAddOutput(output) {
+                sess.addOutput(output)
+            }
+            sess.commitConfiguration()
+            self.session = sess
+            self.running = true
+            sess.startRunning()
+            self.onStatus?("running")
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.running = false
+            if let sess = self.session, sess.isRunning {
+                sess.stopRunning()
+            }
+            self.session = nil
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard running, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        do {
+            try handler.perform([handRequest])
+        } catch {
+            return
+        }
+        guard let obs = handRequest.results?.first,
+              let allPts = try? obs.recognizedPoints(.all) else {
+            onFrame?(["detected": false])
+            return
+        }
+
+        // Convert Vision coordinates (origin bottom-left, unmirrored) -> mirrored screen coords (0..1 top-left)
+        func pt(_ key: VNHumanHandPoseObservation.JointName) -> (Double, Double, Float)? {
+            guard let p = allPts[key], p.confidence > 0.22 else { return nil }
+            return (1.0 - Double(p.location.x), 1.0 - Double(p.location.y), p.confidence)
+        }
+
+        guard let wrist = pt(.wrist) else {
+            onFrame?(["detected": false])
+            return
+        }
+
+        // Palm center = average of wrist + MCP knuckles (far steadier than fingertips)
+        var cx = wrist.0, cy = wrist.1, cn = 1.0
+        for j in [VNHumanHandPoseObservation.JointName.indexMCP, .middleMCP, .ringMCP, .littleMCP] {
+            if let p = pt(j) { cx += p.0; cy += p.1; cn += 1.0 }
+        }
+        cx /= cn
+        cy /= cn
+
+        // Measure finger extension relative to palm size (robust regardless of distance or hand height)
+        let refPt = pt(.middleMCP) ?? wrist
+        let palmSize = max(0.04, hypot(refPt.0 - wrist.0, refPt.1 - wrist.1))
+        var extended = 0
+        var fingerChecks = 0
+        let pairs: [(VNHumanHandPoseObservation.JointName, VNHumanHandPoseObservation.JointName)] = [
+            (.indexTip, .indexPIP),
+            (.middleTip, .middlePIP),
+            (.ringTip, .ringPIP),
+            (.littleTip, .littlePIP),
+        ]
+        for (tipJ, pipJ) in pairs {
+            if let tip = pt(tipJ), let pip = pt(pipJ) {
+                fingerChecks += 1
+                let dTip = hypot(tip.0 - wrist.0, tip.1 - wrist.1)
+                let dPip = hypot(pip.0 - wrist.0, pip.1 - wrist.1)
+                if dTip > dPip * 1.12 { extended += 1 }
+            }
+        }
+
+        var pinch = false
+        if let tTip = pt(.thumbTip), let iTip = pt(.indexTip) {
+            let pinchDist = hypot(tTip.0 - iTip.0, tTip.1 - iTip.1) / palmSize
+            pinch = pinchDist < 0.48
+        }
+
+        let pose: String
+        if fingerChecks >= 3 && extended <= 1 {
+            pose = "fist"
+        } else if pinch {
+            pose = "pinch"
+        } else if extended >= 3 {
+            pose = "open"
+        } else {
+            pose = "neutral"
+        }
+
+        let jointOrder: [VNHumanHandPoseObservation.JointName] = [
+            .wrist,
+            .thumbCMC, .thumbMP, .thumbIP, .thumbTip,
+            .indexMCP, .indexPIP, .indexDIP, .indexTip,
+            .middleMCP, .middlePIP, .middleDIP, .middleTip,
+            .ringMCP, .ringPIP, .ringDIP, .ringTip,
+            .littleMCP, .littlePIP, .littleDIP, .littleTip,
+        ]
+        var ptsOut: [[Double]] = []
+        for j in jointOrder {
+            if let p = allPts[j], p.confidence > 0.18 {
+                ptsOut.append([1.0 - Double(p.location.x), 1.0 - Double(p.location.y)])
+            } else {
+                ptsOut.append([-1.0, -1.0])
+            }
+        }
+
+        onFrame?([
+            "detected": true,
+            "cx": cx,
+            "cy": cy,
+            "pose": pose,
+            "pinch": pinch,
+            "extended": extended,
+            "pts": ptsOut,
+        ])
     }
 }
 

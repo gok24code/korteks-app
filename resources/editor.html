@@ -262,6 +262,7 @@
   }
   .toast.show { opacity: 1; transform: translateY(0); }
 </style>
+<link rel="stylesheet" href="/hud/iron-hud.css" />
 </head>
 <body>
 <div class="app">
@@ -304,8 +305,10 @@
 </div>
 <div class="toast" id="toast"></div>
 
+<script src="/hud/iron-hud.js"></script>
 <script>
 (() => {
+  window.KorteksHUD?.mount("editor");
   const edHeader = document.getElementById("edHeader");
   const dirtyDot = document.getElementById("dirtyDot");
   const langBadge = document.getElementById("langBadge");
@@ -388,6 +391,22 @@
       root.setProperty("--tok-punct", rgba(ink, 0.62));
       root.setProperty("--tok-heading", accent);
     }
+
+    if (settings.theme === "iron-hud") {
+      root.setProperty("--tok-kw", "#7be8ff");
+      root.setProperty("--tok-str", "#5cf2b4");
+      root.setProperty("--tok-num", "#ffb366");
+      root.setProperty("--tok-com", "rgba(145, 186, 212, 0.56)");
+      root.setProperty("--tok-fn", "#66b2ff");
+      root.setProperty("--tok-type", "#ffd27a");
+      root.setProperty("--tok-tag", "#ff7e95");
+      root.setProperty("--tok-attr", "#72f5ff");
+      root.setProperty("--tok-key", "#5eead4");
+      root.setProperty("--tok-punct", rgba(ink, 0.58));
+      root.setProperty("--tok-heading", "#ff9f43");
+    }
+    window.KorteksHUD?.setEnabled(settings.hudSfx !== false);
+    window.KorteksHUD?.syncTheme(settings.theme, { silent: true });
 
     window.webkit?.messageHandlers?.windowControl?.postMessage({
       action: "setEditorBackground", hex: bg

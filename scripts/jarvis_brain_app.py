@@ -28,6 +28,7 @@ CONFIG_ROOT = Path.home() / ".gemini" / "config"
 APP_ROOT = Path(__file__).resolve().parent.parent
 HTML_PATH = APP_ROOT / "resources" / "index.html"
 EDITOR_HTML_PATH = APP_ROOT / "resources" / "editor.html"
+HUD_DIR = APP_ROOT / "resources" / "hud"
 GEMINI_MD = CONFIG_ROOT / "GEMINI.md"
 SKILLS_DIR = CONFIG_ROOT / "skills"
 MEMORY_DIR = SKILLS_DIR / "jarvis-hafiza" / "resources"
@@ -203,6 +204,7 @@ def _load_state() -> Dict[str, Any]:
                 "ttsEnabled": True,
                 "voiceId": "",
                 "autoSend": True,
+                "hudSfx": True,
             },
         }
 
@@ -254,6 +256,7 @@ def _public_state() -> Dict[str, Any]:
         "ttsEnabled": bool(raw_settings.get("ttsEnabled", True)),
         "voiceId": str(raw_settings.get("voiceId") or ""),
         "autoSend": bool(raw_settings.get("autoSend", True)),
+        "hudSfx": bool(raw_settings.get("hudSfx", True)),
         "lastBackup": str(raw_settings.get("lastBackup") or ""),
     }
     return {
@@ -312,11 +315,126 @@ def _scan_git_projects(base_dir_str: str) -> List[Tuple[str, Path, str]]:
 
 
 ALLOWED_THEMES = (
-    "obsidian", "titanium", "phosphor", "paper",
+    "obsidian", "iron-hud", "titanium", "phosphor", "paper",
     "midnight", "graphite", "nord", "solarized", "rosewood", "sand", "custom",
 )
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", "dist", "build", ".DS_Store"}
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".icns", ".ico", ".pdf", ".zip", ".tar", ".gz", ".bin", ".o", ".so", ".dylib", ".exe", ".stl", ".step"}
+MODEL_MESH_EXTS = {".stl", ".obj", ".glb"}
+MODEL_PREVIEW_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+MODEL_CAD_EXTS = {".step", ".stp", ".3mf", ".blend"}
+MODEL_MAX_BYTES = 40 * 1024 * 1024
+
+
+def _list_project_models(root: Path | None = None, max_items: int = 240) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Scan active project directory for 3D models, CAD exports, and companion previews."""
+    proj_root = root if root is not None else _safe_project_root()
+    if proj_root is None:
+        return "", [], []
+    items: List[Dict[str, Any]] = []
+    dir_stats: Dict[str, Dict[str, Any]] = {}
+    root_depth = len(proj_root.parts)
+    try:
+        for cur, dirs, files in os.walk(proj_root):
+            cur_path = Path(cur)
+            if len(cur_path.parts) - root_depth >= 5:
+                dirs[:] = []
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            for fname in sorted(files):
+                if fname.startswith("."):
+                    continue
+                fpath = cur_path / fname
+                ext = fpath.suffix.lower()
+                if ext in MODEL_MESH_EXTS:
+                    kind = "mesh"
+                elif ext in MODEL_CAD_EXTS:
+                    kind = "cad"
+                elif ext in MODEL_PREVIEW_EXTS:
+                    kind = "image"
+                else:
+                    continue
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    continue
+                rel = str(fpath.relative_to(proj_root)).replace("\\", "/")
+                rel_dir = str(cur_path.relative_to(proj_root)).replace("\\", "/")
+                if rel_dir == ".":
+                    rel_dir = ""
+                items.append({
+                    "rel": rel,
+                    "name": fname,
+                    "dir": rel_dir,
+                    "ext": ext,
+                    "kind": kind,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                })
+                if kind in ("mesh", "cad"):
+                    d = dir_stats.setdefault(rel_dir, {
+                        "dir": rel_dir,
+                        "label": rel_dir or proj_root.name,
+                        "meshCount": 0,
+                        "cadCount": 0,
+                        "imageCount": 0,
+                        "latestMtime": 0.0,
+                        "latestFile": "",
+                    })
+                    if kind == "mesh":
+                        d["meshCount"] += 1
+                    else:
+                        d["cadCount"] += 1
+                    if st.st_mtime >= d["latestMtime"]:
+                        d["latestMtime"] = st.st_mtime
+                        d["latestFile"] = rel
+                if len(items) >= max_items:
+                    break
+            if len(items) >= max_items:
+                break
+    except Exception:
+        pass
+
+    # Only include companion images that live in the same folder as at least one 3D/CAD file
+    model_dirs = set(dir_stats.keys())
+    filtered: List[Dict[str, Any]] = []
+    for it in items:
+        if it["kind"] == "image":
+            if it["dir"] not in model_dirs:
+                continue
+            dir_stats[it["dir"]]["imageCount"] += 1
+        filtered.append(it)
+
+    filtered.sort(key=lambda x: (0 if x["kind"] == "mesh" else (1 if x["kind"] == "image" else 2), -x["mtime"], x["name"].lower()))
+    sorted_dirs = sorted(dir_stats.values(), key=lambda x: -x["latestMtime"])
+    return proj_root.name, filtered, sorted_dirs
+
+
+def _find_recent_model_batch(session_dir: str, since_ts: float) -> Dict[str, Any] | None:
+    """Return the newest model output batch created/updated after since_ts."""
+    if not session_dir or since_ts <= 0:
+        return None
+    root = Path(session_dir)
+    if not _safe_exists(root) or not root.is_dir():
+        return None
+    _, items, dirs = _list_project_models(root=root)
+    if not dirs:
+        return None
+    recent_meshes = [
+        it for it in items
+        if it["kind"] in ("mesh", "cad") and it["mtime"] >= (since_ts - 2.0)
+    ]
+    if not recent_meshes:
+        return None
+    newest = max(recent_meshes, key=lambda x: x["mtime"])
+    batch_dir = newest["dir"]
+    same_dir_meshes = [it for it in recent_meshes if it["dir"] == batch_dir]
+    return {
+        "dir": batch_dir,
+        "folderName": batch_dir or root.name,
+        "count": len(same_dir_meshes),
+        "latestFile": newest["rel"],
+        "ts": newest["mtime"],
+    }
 
 
 def _safe_project_root() -> Path | None:
@@ -811,6 +929,8 @@ class AgentRunner:
         self._session_dir: str = ""
         self._active_prompt_id: int | None = None
         self._queued_prompt: str | None = None
+        self._turn_started_at: float = 0.0
+        self._last_model_batch: Dict[str, Any] | None = None
         self._msg_seq: int = 10
         self._stdin_lock = threading.Lock()
 
@@ -833,6 +953,7 @@ class AgentRunner:
                 "responseText": self.response_text,
                 "pendingPermission": self._pending_perm,
                 "aiEvents": list(self.ai_events[-8:]),
+                "lastModelBatch": self._last_model_batch,
                 "logs": list(self.logs[-120:]),
             }
 
@@ -1198,6 +1319,13 @@ class AgentRunner:
                             self.exit_code = 0
                             self._active_prompt_id = None
                             self._pending_perm = None
+                            s_dir = self._session_dir
+                            t_start = self._turn_started_at
+                        batch = _find_recent_model_batch(s_dir, t_start)
+                        if batch:
+                            with self._lock:
+                                self._last_model_batch = batch
+                            self._append_log(f"[model] {batch['folderName']} — {batch['count']} yeni 3D çıktı algılandı.")
                     self._emit_status()
                     self._persist_current_turn()
                     continue
@@ -1321,6 +1449,8 @@ class AgentRunner:
 
         scoped_prompt = (
             f"{prompt}\n\n"
+            f"[Çıktı kuralı: Ürettiğin tüm dosya ve 3D/CAD çıktılarını yalnızca aktif çalışma klasörünün ({target}) içine kaydet; "
+            "açıkça istenmedikçe Masaüstü veya başka bir klasöre kopya oluşturma.]\n"
             "[Yanıt notu: Sadece sorulan bağlama odaklan, kısa ve net cevap ver. "
             "Gereksiz /plan yönergeleri, sonraki adım dökümleri veya file:// / /Users/... tam dosya yolları yazma; yalnızca dosya adını yaz.]"
         )
@@ -1335,6 +1465,7 @@ class AgentRunner:
             self.response_text = ""
             self._pending_perm = None
             self.turn_count += 1
+            self._turn_started_at = time.time()
             if not self.history_id:
                 self.history_id = f"jb-{int(time.time() * 1000)}"
             self.turns.append({"role": "user", "text": _sanitize_text(prompt)})
@@ -1489,6 +1620,66 @@ class BrainHandler(BaseHTTPRequestHandler):
         if path == "/api/models":
             self._send_json(200, {"models": _list_agy_models()})
             return
+        if path == "/api/models3d":
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            req_dir = str((qs.get("dir") or [""])[0]).strip().strip("/")
+            folder_name, items, dirs = _list_project_models()
+            if req_dir and req_dir != "__all__":
+                filtered_items = [it for it in items if it["dir"] == req_dir]
+            else:
+                filtered_items = items
+            self._send_json(200, {
+                "ok": bool(folder_name),
+                "folderName": folder_name,
+                "activeDir": req_dir,
+                "dirs": dirs,
+                "items": filtered_items,
+            })
+            return
+        if path == "/api/models3d/file":
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            rel = str((qs.get("path") or [""])[0])
+            root = _safe_project_root()
+            if root is None:
+                self._send_json(400, {"ok": False, "error": "Önce bir klasör seç."})
+                return
+            target = _resolve_rel_file(root, rel)
+            if target is None or not target.exists() or not target.is_file():
+                self._send_json(404, {"ok": False, "error": "Model dosyası bulunamadı."})
+                return
+            ext = target.suffix.lower()
+            if ext not in (MODEL_MESH_EXTS | MODEL_PREVIEW_EXTS | MODEL_CAD_EXTS):
+                self._send_json(403, {"ok": False, "error": "Desteklenmeyen dosya türü."})
+                return
+            try:
+                size = target.stat().st_size
+                if size > MODEL_MAX_BYTES:
+                    self._send_json(413, {"ok": False, "error": "Dosya önizleme limitini (40 MB) aşıyor."})
+                    return
+                body = target.read_bytes()
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+            ctype_map = {
+                ".glb": "model/gltf-binary",
+                ".stl": "application/octet-stream",
+                ".obj": "text/plain; charset=utf-8",
+                ".svg": "image/svg+xml; charset=utf-8",
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+            }
+            ctype = ctype_map.get(ext, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/files":
             folder_name, files = _list_project_files()
             self._send_json(200, {"ok": bool(folder_name), "folderName": folder_name, "files": files})
@@ -1551,6 +1742,32 @@ class BrainHandler(BaseHTTPRequestHandler):
                 pass
             finally:
                 hub.unsubscribe(q)
+            return
+        if path.startswith("/hud/"):
+            rel_name = path[len("/hud/"):]
+            if not rel_name or "/" in rel_name or "\\" in rel_name or ".." in rel_name:
+                self._send_json(400, {"error": "Invalid asset path"})
+                return
+            hud_root = HUD_DIR.resolve()
+            asset = (hud_root / rel_name).resolve()
+            if asset.parent != hud_root or not asset.exists() or not asset.is_file():
+                self._send_json(404, {"error": "Asset not found"})
+                return
+            if asset.suffix not in (".css", ".js", ".svg"):
+                self._send_json(403, {"error": "Unsupported asset type"})
+                return
+            body = asset.read_bytes()
+            ctype = {
+                ".css": "text/css",
+                ".js": "application/javascript",
+                ".svg": "image/svg+xml",
+            }.get(asset.suffix, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/editor":
             if not EDITOR_HTML_PATH.exists():
@@ -1625,6 +1842,8 @@ class BrainHandler(BaseHTTPRequestHandler):
                     cur["voiceId"] = str(inc["voiceId"] or "")[:120]
                 if "autoSend" in inc:
                     cur["autoSend"] = bool(inc["autoSend"])
+                if "hudSfx" in inc:
+                    cur["hudSfx"] = bool(inc["hudSfx"])
                 st["settings"] = cur
             if body.get("targetDir"):
                 raw_dir = str(body["targetDir"]).strip()
@@ -1731,6 +1950,27 @@ class BrainHandler(BaseHTTPRequestHandler):
                 return
             _save_history(new_items)
             self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/models3d/reveal":
+            root = _safe_project_root()
+            if root is None:
+                self._send_json(400, {"ok": False, "error": "Önce bir klasör seç."})
+                return
+            rel = str(body.get("path") or "").strip().strip("/")
+            if rel:
+                target = _resolve_rel_file(root, rel)
+                if target is None or not target.exists():
+                    self._send_json(404, {"ok": False, "error": "Klasör veya dosya bulunamadı."})
+                    return
+                cmd = ["open", "-R", str(target)] if target.is_file() else ["open", str(target)]
+            else:
+                cmd = ["open", str(root)]
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._send_json(200, {"ok": True})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
             return
 
         if path == "/api/file/save":

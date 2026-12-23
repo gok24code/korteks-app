@@ -16,6 +16,10 @@ mkdir -p "$ICONSET_DIR"
 cp "$DIR/../scripts/jarvis_brain_app.py" "$RES_DIR/scripts/jarvis_brain_app.py"
 cp "$DIR/../resources/index.html" "$RES_DIR/resources/index.html"
 cp "$DIR/../resources/editor.html" "$RES_DIR/resources/editor.html"
+if [ -d "$DIR/../resources/hud" ]; then
+  rm -rf "$RES_DIR/resources/hud"
+  cp -R "$DIR/../resources/hud" "$RES_DIR/resources/hud"
+fi
 
 # Generate 1024x1024 precision obsidian/tungsten app icon
 swift "$DIR/generate_icon.swift" "$ICON_PNG"
@@ -57,6 +61,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Jarvis Brain sesli komutlarınızı almak için mikrofonu kullanır.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Korteks 3D Model İnceleyici el hareketleriyle (gesture switch) model döndürme ve parça geçişi için kamerayı yalnızca inceleme sırasında kullanır.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Jarvis Brain sesli komutlarınızı metne çevirmek için macOS Konuşma Tanıma servisini kullanır.</string>
   <key>NSAppTransportSecurity</key>
@@ -72,7 +78,9 @@ swiftc -O \
   -framework Cocoa \
   -framework WebKit \
   -framework AVFoundation \
+  -framework CoreVideo \
   -framework Speech \
+  -framework Vision \
   "$DIR/JarvisBrainApp.swift" \
   -o "$MACOS_DIR/Korteks"
 
