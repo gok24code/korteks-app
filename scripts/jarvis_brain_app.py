@@ -66,13 +66,26 @@ def _load_history() -> List[Dict[str, Any]]:
         return []
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def _save_history(items: List[Dict[str, Any]]) -> None:
     with HISTORY_LOCK:
         try:
-            HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            HISTORY_FILE.write_text(
+            _atomic_write_text(
+                HISTORY_FILE,
                 json.dumps(items[:80], ensure_ascii=False, indent=2),
-                encoding="utf-8",
             )
         except Exception:
             pass
@@ -197,8 +210,7 @@ def _load_state() -> Dict[str, Any]:
 def _save_state(state: Dict[str, Any]) -> None:
     with STATE_LOCK:
         try:
-            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            _atomic_write_text(STATE_FILE, json.dumps(state, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
@@ -724,7 +736,7 @@ class BrainHub:
         }
 
     def subscribe(self) -> queue.Queue[str]:
-        q: queue.Queue[str] = queue.Queue(maxsize=32)
+        q: queue.Queue[str] = queue.Queue(maxsize=256)
         with self._lock:
             self._clients.append(q)
         return q
@@ -737,14 +749,17 @@ class BrainHub:
     def broadcast(self, event_name: str, payload: Dict[str, Any]) -> None:
         msg = f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
         with self._lock:
-            dead: List[queue.Queue[str]] = []
-            for q in self._clients:
+            for q in list(self._clients):
                 try:
                     q.put_nowait(msg)
                 except queue.Full:
-                    dead.append(q)
-            for q in dead:
-                self._clients.remove(q)
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(msg)
+                    except queue.Empty:
+                        pass
+                    except queue.Full:
+                        pass
 
     def poll_once(self) -> None:
         new_graph = build_graph()
@@ -771,6 +786,7 @@ class BrainHub:
 
 
 HUB: BrainHub | None = None
+HUB_LOCK = threading.Lock()
 
 
 class AgentRunner:
@@ -930,14 +946,22 @@ class AgentRunner:
             return None, "Hedef yol bir klasör olmalı."
         return target, ""
 
-    def _kill_proc_locked(self) -> None:
+    def _detach_proc_locked(self) -> subprocess.Popen[str] | None:
         proc = self._proc
         self._proc = None
         self._session_id = ""
+        self._session_dir = ""
+        self._session_model = ""
         self._active_prompt_id = None
         self._queued_prompt = None
         self._pending_perm = None
-        if proc is not None and proc.poll() is None:
+        return proc
+
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[str] | None) -> None:
+        if proc is None:
+            return
+        if proc.poll() is None:
             try:
                 proc.terminate()
                 proc.wait(timeout=1.5)
@@ -946,6 +970,27 @@ class AgentRunner:
                     proc.kill()
                 except Exception:
                     pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    def _stderr_drain_loop(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for raw_line in proc.stderr:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if len(line) > 240:
+                    line = line[:240] + "…"
+                if any(k in line.lower() for k in ("error", "fatal", "panic", "failed", "unauthorized")):
+                    self._append_log(f"[stderr] {_sanitize_text(line)}")
+        except Exception:
+            pass
 
     def _persist_current_turn(self) -> None:
         with self._lock:
@@ -958,7 +1003,7 @@ class AgentRunner:
     def reset_session(self) -> Tuple[bool, str]:
         self._persist_current_turn()
         with self._lock:
-            self._kill_proc_locked()
+            old_proc = self._detach_proc_locked()
             self.state = "idle"
             self.exit_code = None
             self.response_text = ""
@@ -966,15 +1011,14 @@ class AgentRunner:
             self.turn_count = 0
             self.history_id = ""
             self.logs = []
-            self._session_model = ""
-            self._session_dir = ""
+        self._terminate_proc(old_proc)
         _get_hub().broadcast("permission_resolved", {"id": None})
         self._emit_status()
         return True, "Yeni oturum başlatıldı."
 
     def load_history_session(self, entry: Dict[str, Any]) -> Tuple[bool, str]:
         with self._lock:
-            self._kill_proc_locked()
+            old_proc = self._detach_proc_locked()
             self.state = "idle"
             self.exit_code = None
             self.history_id = str(entry.get("id") or "")
@@ -984,6 +1028,7 @@ class AgentRunner:
             last_asst = next((t.get("text", "") for t in reversed(self.turns) if t.get("role") == "assistant"), "")
             self.response_text = last_asst
             self.logs = [f"[arşiv] kayıtlı oturum yüklendi ({self.turn_count} mesaj)"]
+        self._terminate_proc(old_proc)
         _get_hub().broadcast("permission_resolved", {"id": None})
         self._emit_status()
         return True, "Yüklendi"
@@ -1044,7 +1089,9 @@ class AgentRunner:
         return True, "Yanıtlandı"
 
     def _dispatch_prompt(self, proc: subprocess.Popen[str], session_id: str, prompt_text: str, selected_model: str) -> None:
-        if selected_model and selected_model != self._session_model:
+        with self._lock:
+            needs_model = bool(selected_model and selected_model != self._session_model)
+        if needs_model:
             self._send_rpc(proc, {
                 "jsonrpc": "2.0",
                 "id": self._next_id(),
@@ -1083,26 +1130,54 @@ class AgentRunner:
                 method = msg.get("method")
 
                 # 1. Initialize response -> create single persistent session
-                if msg_id == 1 and "result" in msg:
-                    self._send_rpc(proc, {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "session/new",
-                        "params": {"cwd": str(target), "mcpServers": []},
-                    })
-                    continue
+                if msg_id == 1:
+                    if "error" in msg:
+                        err_msg = str((msg.get("error") or {}).get("message") or "ACP init error")
+                        self._append_log(f"[hata] {err_msg}")
+                        with self._lock:
+                            if self._proc is proc and self.state == "running":
+                                self.state = "error"
+                                self.exit_code = 1
+                                self._queued_prompt = None
+                        self._emit_status()
+                        continue
+                    if "result" in msg:
+                        self._send_rpc(proc, {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "session/new",
+                            "params": {"cwd": str(target), "mcpServers": []},
+                        })
+                        continue
 
                 # 2. session/new response -> dispatch queued first prompt
-                if msg_id == 2 and "result" in msg:
-                    sid = str(msg["result"].get("sessionId") or "")
-                    with self._lock:
-                        self._session_id = sid
-                        self._session_dir = str(target)
-                        queued = self._queued_prompt
-                        self._queued_prompt = None
-                    if sid and queued:
-                        self._dispatch_prompt(proc, sid, queued, selected_model)
-                    continue
+                if msg_id == 2:
+                    if "error" in msg:
+                        err_msg = str((msg.get("error") or {}).get("message") or "session/new error")
+                        self._append_log(f"[hata] {err_msg}")
+                        with self._lock:
+                            if self._proc is proc and self.state == "running":
+                                self.state = "error"
+                                self.exit_code = 1
+                                self._queued_prompt = None
+                        self._emit_status()
+                        continue
+                    if "result" in msg:
+                        sid = str(msg["result"].get("sessionId") or "")
+                        with self._lock:
+                            self._session_id = sid
+                            self._session_dir = str(target)
+                            queued = self._queued_prompt
+                            self._queued_prompt = None
+                        if sid and queued:
+                            self._dispatch_prompt(proc, sid, queued, selected_model)
+                        elif not sid:
+                            with self._lock:
+                                if self._proc is proc and self.state == "running":
+                                    self.state = "error"
+                                    self.exit_code = 1
+                            self._emit_status()
+                        continue
 
                 # 3. Current turn finished — KEEP process & sessionId ALIVE!
                 with self._lock:
@@ -1213,7 +1288,10 @@ class AgentRunner:
                 if self._proc is proc:
                     self._proc = None
                     self._session_id = ""
+                    self._session_dir = ""
+                    self._session_model = ""
                     self._active_prompt_id = None
+                    self._queued_prompt = None
                     self._pending_perm = None
                     if self.state == "running":
                         self.state = "error"
@@ -1261,17 +1339,30 @@ class AgentRunner:
                 self.history_id = f"jb-{int(time.time() * 1000)}"
             self.turns.append({"role": "user", "text": _sanitize_text(prompt)})
             self.turns.append({"role": "assistant", "text": ""})
-            reuse_proc = self._proc if (self._proc is not None and self._proc.poll() is None and self._session_id) else None
+            reuse_proc = (
+                self._proc
+                if (
+                    self._proc is not None
+                    and self._proc.poll() is None
+                    and self._session_id
+                    and self._session_dir == str(target)
+                )
+                else None
+            )
             reuse_sid = self._session_id if reuse_proc is not None else ""
+            stale_proc = None
             if not reuse_proc:
+                if self._proc is not None:
+                    stale_proc = self._detach_proc_locked()
                 self.logs = [f"[jarvis] yeni oturum açılıyor · {target.name}"]
                 self._queued_prompt = scoped_prompt
             else:
                 self.logs.append(f"[jarvis] oturum devam ediyor (#{self.turn_count})")
 
+        self._terminate_proc(stale_proc)
         self._emit_status()
 
-        # Reuse the SAME living ACP process & sessionId across turns!
+        # Reuse the SAME living ACP process & sessionId across turns (same project dir)!
         if reuse_proc is not None and reuse_sid:
             try:
                 self._dispatch_prompt(reuse_proc, reuse_sid, scoped_prompt, selected_model)
@@ -1279,8 +1370,9 @@ class AgentRunner:
             except Exception as exc:
                 self._append_log(f"[oturum yenileniyor] {exc}")
                 with self._lock:
-                    self._kill_proc_locked()
+                    old_proc = self._detach_proc_locked()
                     self._queued_prompt = scoped_prompt
+                self._terminate_proc(old_proc)
 
         cmd = [str(AGY_BIN), "acp", "--stdio", "--sandbox", "--add-dir", str(target)]
         try:
@@ -1295,6 +1387,11 @@ class AgentRunner:
             )
             with self._lock:
                 self._proc = proc
+            threading.Thread(
+                target=self._stderr_drain_loop,
+                args=(proc,),
+                daemon=True,
+            ).start()
             threading.Thread(
                 target=self._reader_loop,
                 args=(proc, target, selected_model),
@@ -1329,6 +1426,7 @@ class AgentRunner:
             self.state = "stopped"
             self._pending_perm = None
             self._active_prompt_id = None
+            self._queued_prompt = None
         if session_id:
             try:
                 self._send_rpc(proc, {
@@ -1349,7 +1447,9 @@ RUNNER = AgentRunner()
 def _get_hub() -> BrainHub:
     global HUB
     if HUB is None:
-        HUB = BrainHub()
+        with HUB_LOCK:
+            if HUB is None:
+                HUB = BrainHub()
     return HUB
 
 

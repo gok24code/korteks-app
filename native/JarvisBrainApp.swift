@@ -24,7 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var autoSendEnabled = true
     private var selectedVoiceId = ""
     private var lastTranscript = ""
+    private var committedTranscript = ""
     private var lastSpeechDate = Date.distantPast
+    private var lastLevelEmitDate = Date.distantPast
     private var silenceTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -78,16 +80,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func loadStartupWindowSize() -> NSSize {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let statePath = "\(home)/.gemini/config/skills/jarvis-brain/resources/state.json"
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: statePath)),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let settings = root["settings"] as? [String: Any] {
-            let w = (settings["windowWidth"] as? NSNumber)?.doubleValue ?? 820
-            let h = (settings["windowHeight"] as? NSNumber)?.doubleValue ?? 820
-            return NSSize(
-                width: max(560, min(2560, w)),
-                height: max(520, min(1800, h))
-            )
+        let candidates = [
+            "\(home)/.korteks/state.json",
+            "\(home)/.gemini/config/skills/jarvis-brain/resources/state.json",
+        ]
+        for statePath in candidates {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: statePath)),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let settings = root["settings"] as? [String: Any] {
+                let w = (settings["windowWidth"] as? NSNumber)?.doubleValue ?? 820
+                let h = (settings["windowHeight"] as? NSNumber)?.doubleValue ?? 820
+                return NSSize(
+                    width: max(560, min(2560, w)),
+                    height: max(520, min(1800, h))
+                )
+            }
         }
         return NSSize(width: 820, height: 820)
     }
@@ -228,17 +235,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             ?? AVSpeechSynthesisVoice(language: "en-US")
     }
 
+    private func splitIntoSpeechChunks(_ text: String, maxLen: Int = 460) -> [String] {
+        if text.count <= maxLen { return [text] }
+        var chunks: [String] = []
+        var current = ""
+        let separators = CharacterSet(charactersIn: ".!?\n;")
+        var buf = ""
+        for ch in text {
+            buf.append(ch)
+            if let scalar = ch.unicodeScalars.first, separators.contains(scalar), buf.count >= 40 {
+                if current.count + buf.count > maxLen && !current.isEmpty {
+                    chunks.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
+                    current = buf
+                } else {
+                    current += buf
+                }
+                buf = ""
+            } else if buf.count >= maxLen {
+                if !current.isEmpty {
+                    chunks.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
+                    current = ""
+                }
+                if let sp = buf.lastIndex(of: " ") {
+                    chunks.append(String(buf[..<sp]).trimmingCharacters(in: .whitespacesAndNewlines))
+                    buf = String(buf[buf.index(after: sp)...])
+                } else {
+                    chunks.append(buf.trimmingCharacters(in: .whitespacesAndNewlines))
+                    buf = ""
+                }
+            }
+        }
+        let tail = (current + buf).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { chunks.append(tail) }
+        return chunks.filter { !$0.isEmpty }
+    }
+
     private func speak(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         stopSpeaking()
-        // Keep spoken feedback natural and concise
-        let snippet = trimmed.count > 420 ? String(trimmed.prefix(420)) : trimmed
-        let utterance = AVSpeechUtterance(string: snippet)
-        utterance.voice = bestVoice()
-        utterance.rate = 0.50
-        utterance.pitchMultiplier = 1.0
-        synthesizer.speak(utterance)
+        // Queue sentence-sized utterances so long responses play completely without truncation
+        let voice = bestVoice()
+        for chunk in splitIntoSpeechChunks(trimmed) {
+            let utterance = AVSpeechUtterance(string: chunk)
+            utterance.voice = voice
+            utterance.rate = 0.50
+            utterance.pitchMultiplier = 1.0
+            synthesizer.speak(utterance)
+        }
     }
 
     private func stopSpeaking() {
@@ -289,6 +333,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    private func combinedTranscript(segment: String) -> String {
+        let base = committedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cur = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { return cur }
+        if cur.isEmpty { return base }
+        return "\(base) \(cur)"
+    }
+
+    private func startRecognitionTask(with recognizer: SFSpeechRecognizer) {
+        guard isListening else { return }
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        recognitionRequest = request
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self, weak request] result, error in
+            DispatchQueue.main.async {
+                guard let self = self, self.isListening, let req = request, self.recognitionRequest === req else { return }
+                if let result = result {
+                    let seg = result.bestTranscription.formattedString
+                    let full = self.combinedTranscript(segment: seg)
+                    if full != self.lastTranscript {
+                        self.lastTranscript = full
+                        self.lastSpeechDate = Date()
+                    }
+                    self.sendJS("window.__jarvisVoiceTranscript && window.__jarvisVoiceTranscript(\(self.jsonString(full)), false);")
+                    if result.isFinal {
+                        // Commit this segment and keep listening seamlessly until user pauses long enough or stops manually
+                        self.committedTranscript = full
+                        self.recognitionTask = nil
+                        self.recognitionRequest = nil
+                        if self.isListening {
+                            self.startRecognitionTask(with: recognizer)
+                        }
+                    }
+                    return
+                }
+                if error != nil && self.isListening {
+                    // Restart silently on Apple's ~60s recognition limit while keeping accumulated text
+                    self.committedTranscript = self.lastTranscript
+                    self.recognitionTask = nil
+                    self.recognitionRequest = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                        guard let self = self, self.isListening else { return }
+                        self.startRecognitionTask(with: recognizer)
+                    }
+                }
+            }
+        }
+    }
+
     private func startListening() {
         stopListening(emitDone: false)
 
@@ -300,13 +400,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if #available(macOS 13.0, *) {
-            request.addsPunctuation = true
-        }
-        recognitionRequest = request
-
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         if hasInputTap {
@@ -314,8 +407,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             hasInputTap = false
         }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.recognitionRequest?.append(buffer)
-            // Compute lightweight RMS level for the amber ring pulse
+            guard let self = self else { return }
+            self.recognitionRequest?.append(buffer)
+            let now = Date()
+            if now.timeIntervalSince(self.lastLevelEmitDate) < 0.08 { return }
+            self.lastLevelEmitDate = now
+            // Compute lightweight RMS level for the amber ring pulse (~12 fps)
             guard let ch = buffer.floatChannelData?[0] else { return }
             let n = Int(buffer.frameLength)
             if n == 0 { return }
@@ -324,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 sum += ch[i] * ch[i]
             }
             let rms = min(1.0, sqrt(sum / Float(max(1, n / 4))) * 6.0)
-            self?.sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(\(String(format: "%.3f", rms)));")
+            self.sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(\(String(format: "%.3f", rms)));")
         }
         hasInputTap = true
 
@@ -340,43 +437,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         isListening = true
         lastTranscript = ""
+        committedTranscript = ""
         lastSpeechDate = Date.distantPast
         sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"listening\");")
+        startRecognitionTask(with: recognizer)
 
-        // Silence detector: auto-send after 1.6s pause once user has spoken
+        // Silence detector: auto-send only after a relaxed 2.8s pause so mid-sentence breaths never cut off
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             guard let self = self, self.isListening, self.autoSendEnabled else { return }
             let spoken = self.lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !spoken.isEmpty, self.lastSpeechDate != Date.distantPast else { return }
-            if Date().timeIntervalSince(self.lastSpeechDate) >= 1.6 {
+            if Date().timeIntervalSince(self.lastSpeechDate) >= 2.8 {
                 let finalPrompt = spoken
                 self.stopListening(emitDone: true)
                 self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
-            }
-        }
-
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self = self else { return }
-            if let result = result {
-                let text = result.bestTranscription.formattedString
-                let isFinal = result.isFinal
-                if text != self.lastTranscript {
-                    self.lastTranscript = text
-                    self.lastSpeechDate = Date()
-                }
-                self.sendJS("window.__jarvisVoiceTranscript && window.__jarvisVoiceTranscript(\(self.jsonString(text)), \(isFinal ? "true" : "false"));")
-                if isFinal {
-                    let finalPrompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let shouldAuto = self.autoSendEnabled && !finalPrompt.isEmpty
-                    self.stopListening(emitDone: true)
-                    if shouldAuto {
-                        self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
-                    }
-                }
-            }
-            if error != nil && self.isListening {
-                self.stopListening(emitDone: true)
             }
         }
     }
@@ -397,7 +472,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         recognitionTask = nil
         let wasListening = isListening
         isListening = false
-        sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(0);")
+        committedTranscript = ""
+        if wasListening {
+            sendJS("window.__jarvisVoiceLevel && window.__jarvisVoiceLevel(0);")
+        }
         if emitDone || wasListening {
             sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"idle\");")
         }
