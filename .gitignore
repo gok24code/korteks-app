@@ -1,4 +1,5 @@
 # Personal runtime data & secrets (never commit!)
+SKILL.md
 resources/state.json
 resources/conversations.json
 resources/backups/
