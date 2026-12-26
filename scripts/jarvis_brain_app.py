@@ -205,6 +205,8 @@ def _load_state() -> Dict[str, Any]:
                 "voiceId": "",
                 "autoSend": True,
                 "hudSfx": True,
+                "pythonPath": "",
+                "pythonRunMode": "auto",
             },
         }
 
@@ -257,6 +259,8 @@ def _public_state() -> Dict[str, Any]:
         "voiceId": str(raw_settings.get("voiceId") or ""),
         "autoSend": bool(raw_settings.get("autoSend", True)),
         "hudSfx": bool(raw_settings.get("hudSfx", True)),
+        "pythonPath": str(raw_settings.get("pythonPath") or ""),
+        "pythonRunMode": raw_settings.get("pythonRunMode") if raw_settings.get("pythonRunMode") in ("auto", "module", "script") else "auto",
         "lastBackup": str(raw_settings.get("lastBackup") or ""),
     }
     return {
@@ -1580,10 +1584,32 @@ def _extended_env() -> Dict[str, str]:
     home = Path.home()
     extra = [
         str(home / ".cargo" / "bin"),
+        str(home / ".dotnet"),
         "/usr/local/share/dotnet",
         "/opt/homebrew/bin",
         "/usr/local/bin",
+        str(home / ".sdkman" / "candidates" / "java" / "current" / "bin"),
     ]
+    # Discover installed JDKs so /usr/bin/javac stub is never hit when a real JDK exists
+    jvm_root = Path("/Library/Java/JavaVirtualMachines")
+    if jvm_root.is_dir():
+        try:
+            jdks = sorted(jvm_root.iterdir(), reverse=True)
+            for jdk in jdks:
+                jhome = jdk / "Contents" / "Home"
+                if (jhome / "bin" / "javac").is_file():
+                    extra.insert(0, str(jhome / "bin"))
+                    env.setdefault("JAVA_HOME", str(jhome))
+                    break
+        except OSError:
+            pass
+    hb_opt = Path("/opt/homebrew/opt")
+    if hb_opt.is_dir():
+        for name in ("openjdk", "openjdk@21", "openjdk@17", "dotnet"):
+            for sub in ("bin", "libexec/openjdk.jdk/Contents/Home/bin"):
+                cand = hb_opt / name / sub
+                if cand.is_dir():
+                    extra.append(str(cand))
     nvm_dir = home / ".nvm" / "versions" / "node"
     if nvm_dir.is_dir():
         try:
@@ -1594,12 +1620,133 @@ def _extended_env() -> Dict[str, str]:
     cur_path = env.get("PATH", "")
     parts = [p for p in extra if Path(p).is_dir()] + ([cur_path] if cur_path else [])
     env["PATH"] = ":".join(parts)
+    if Path("/usr/local/share/dotnet").is_dir():
+        env.setdefault("DOTNET_ROOT", "/usr/local/share/dotnet")
+    env.setdefault("DOTNET_CLI_HOME", str(home))
+    env["DOTNET_NOLOGO"] = "1"
+    env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    env.setdefault("TERM", "xterm-256color")
+    env["CLICOLOR"] = "1"
+    env["CLICOLOR_FORCE"] = "1"
+    env["FORCE_COLOR"] = "1"
     return env
+
+
+def _detect_dotnet_tfm(dotnet_bin: str, env: Dict[str, str]) -> str:
+    try:
+        res = subprocess.run([dotnet_bin, "--list-sdks"], env=env, capture_output=True, text=True, timeout=5)
+        majors = [int(m.group(1)) for m in re.finditer(r"^(\d+)\.\d+\.\d+", res.stdout or "", re.M)]
+        if majors:
+            return f"net{max(majors)}.0"
+    except Exception:
+        pass
+    return "net8.0"
 
 
 def _find_bin(name: str, env: Dict[str, str]) -> str | None:
     import shutil
     return shutil.which(name, path=env.get("PATH", ""))
+
+
+def _discover_python_interpreters(root: Path | None = None) -> List[Dict[str, str]]:
+    """Discover virtualenvs (project & parent), conda, pyenv, Homebrew, and system Python."""
+    home = Path.home()
+    candidates: List[Tuple[str, Path, str]] = []
+
+    def add_venv_dir(base: Path, tag: str) -> None:
+        for vname in (".venv", "venv", ".env", "env"):
+            for bname in ("python3", "python"):
+                p = base / vname / "bin" / bname
+                if p.is_file() and os.access(p, os.X_OK):
+                    candidates.append((f"{tag} ({vname})", p, "venv"))
+                    break
+
+    if root is not None and root.is_dir():
+        add_venv_dir(root, root.name)
+        parent = root.parent
+        if parent != root and parent.is_dir():
+            add_venv_dir(parent, parent.name)
+            gparent = parent.parent
+            if gparent != parent and gparent.is_dir() and str(gparent).startswith(str(home)):
+                add_venv_dir(gparent, gparent.name)
+
+    conda_roots = [
+        (f"Conda base ({cname})", home / cname)
+        for cname in ("miniconda3", "anaconda3", "miniforge3", "mambaforge")
+    ] + [
+        ("Miniforge (Homebrew)", Path("/opt/homebrew/Caskroom/miniforge/base")),
+        ("Miniconda (Homebrew)", Path("/opt/homebrew/Caskroom/miniconda/base")),
+        ("Miniforge (Intel)", Path("/usr/local/Caskroom/miniforge/base")),
+        ("Miniconda (Intel)", Path("/usr/local/Caskroom/miniconda/base")),
+    ]
+    for clabel, cbase in conda_roots:
+        if cbase.is_dir():
+            py = cbase / "bin" / "python"
+            if py.is_file():
+                candidates.append((clabel, py, "conda"))
+            envs_dir = cbase / "envs"
+            if envs_dir.is_dir():
+                try:
+                    for env_d in sorted(envs_dir.iterdir()):
+                        epy = env_d / "bin" / "python"
+                        if epy.is_file():
+                            candidates.append((f"Conda: {env_d.name}", epy, "conda"))
+                except OSError:
+                    pass
+
+    pyenv_shim = home / ".pyenv" / "shims" / "python"
+    if pyenv_shim.is_file():
+        candidates.append(("pyenv shim", pyenv_shim, "pyenv"))
+
+    for label, raw_p, kind in [
+        ("Homebrew Python 3", Path("/opt/homebrew/bin/python3"), "homebrew"),
+        ("Local Python 3", Path("/usr/local/bin/python3"), "system"),
+        ("macOS System Python 3", Path("/usr/bin/python3"), "system"),
+    ]:
+        if raw_p.is_file() and os.access(raw_p, os.X_OK):
+            candidates.append((label, raw_p, kind))
+
+    seen: set[str] = set()
+    out: List[Dict[str, str]] = []
+    for label, p, kind in candidates:
+        p_str = str(p)
+        if p_str in seen:
+            continue
+        seen.add(p_str)
+        out.append({"path": p_str, "label": label, "kind": kind})
+    return out
+
+
+def _rel_to_python_module(root: Path, rel: str) -> str:
+    clean = rel.strip().strip("/")
+    if clean.endswith("/__main__.py"):
+        clean = clean[: -len("/__main__.py")]
+    elif clean.endswith("/__init__.py"):
+        clean = clean[: -len("/__init__.py")]
+    elif clean.endswith(".py"):
+        clean = clean[:-3]
+    return clean.replace("/", ".")
+
+
+def _is_valid_python_bin(raw_path: str) -> bool:
+    if not raw_path:
+        return False
+    p = Path(raw_path).expanduser()
+    return p.is_file() and os.access(p, os.X_OK) and "python" in p.name.lower()
+
+
+def _inject_python_qt_env(py_bin: Path, env: Dict[str, str]) -> None:
+    """Ensure PyQt6/PySide6/PyQt5 cocoa plugins are found when spawned from a macOS .app bundle."""
+    venv_root = py_bin.parent.parent if py_bin.parent.name == "bin" else None
+    if venv_root is None or not (venv_root / "lib").is_dir():
+        return
+    for sp in (venv_root / "lib").glob("python*/site-packages"):
+        for sub in ("PyQt6/Qt6/plugins", "PySide6/Qt/plugins", "PyQt5/Qt5/plugins"):
+            pdir = sp / sub
+            if (pdir / "platforms").is_dir():
+                env.setdefault("QT_PLUGIN_PATH", str(pdir))
+                env.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(pdir / "platforms"))
+                return
 
 
 def _find_upwards(start_dir: Path, stop_dir: Path, predicate) -> Path | None:
@@ -1698,8 +1845,17 @@ class CodeRunner:
         except Exception as exc:
             return False, str(exc)
 
-    def start(self, root: Path, rel: str, stdin_text: str = "") -> Tuple[bool, str, int]:
+    def start(
+        self,
+        root: Path,
+        rel: str,
+        stdin_text: str = "",
+        python_path: str = "",
+        run_mode: str = "auto",
+        custom_module: str = "",
+    ) -> Tuple[bool, str, int]:
         import tempfile
+        root = root.resolve()
         target = _resolve_rel_file(root, rel)
         if target is None or not target.exists() or not target.is_file():
             return False, "Dosya bulunamadı.", 404
@@ -1713,19 +1869,62 @@ class CodeRunner:
         tmp_dir = ""
         compile_cmd: List[str] | None = None
         run_cmd: List[str] | None = None
-        cwd = target.parent
+        cwd = root
         lang_label = ext.lstrip(".").upper() or "CODE"
+        display_cmd = ""
 
         if ext == ".py":
             lang_label = "Python"
-            py = _find_bin("python3", env) or sys.executable
-            run_cmd = [py, "-u", str(target)]
+            # Detect nested project root (e.g. GitHub/boran_control_software_AIO with its own .git/requirements.txt)
+            proj_root = _find_upwards(
+                target.parent,
+                root,
+                lambda d: d if (
+                    (d / ".git").exists()
+                    or (d / "pyproject.toml").is_file()
+                    or (d / "requirements.txt").is_file()
+                    or (d / "setup.py").is_file()
+                ) else None,
+            ) or root
+            if _is_valid_python_bin(python_path):
+                py = str(Path(python_path).expanduser())
+            else:
+                found = _discover_python_interpreters(proj_root)
+                py = found[0]["path"] if found else (_find_bin("python3", env) or sys.executable)
+            # Ensure sub-project & workspace roots are importable and selected venv bin is first on PATH
+            py_path = Path(py)
+            py_bin_dir = str(py_path.parent)
+            env["PATH"] = f"{py_bin_dir}:{env.get('PATH', '')}"
+            if py_path.parent.name == "bin" and (py_path.parent.parent / "pyvenv.cfg").is_file():
+                env["VIRTUAL_ENV"] = str(py_path.parent.parent)
+            _inject_python_qt_env(py_path, env)
+            prev_pp = env.get("PYTHONPATH", "")
+            pp_parts = [str(proj_root)]
+            if root != proj_root:
+                pp_parts.append(str(root))
+            if prev_pp:
+                pp_parts.append(prev_pp)
+            env["PYTHONPATH"] = ":".join(pp_parts)
+            cwd = proj_root
+
+            rel_from_proj = str(target.relative_to(proj_root)).replace("\\", "/")
+            in_pkg = target.parent != proj_root and (target.parent / "__init__.py").is_file()
+            use_module = (run_mode == "module") or (run_mode == "auto" and (in_pkg or target.name == "__main__.py"))
+            if use_module:
+                mod = custom_module.strip() or _rel_to_python_module(proj_root, rel_from_proj)
+                run_cmd = [py, "-u", "-m", mod]
+                display_cmd = f"$ ({proj_root.name}) {py} -u -m {mod}"
+            else:
+                run_cmd = [py, "-u", str(target)]
+                display_cmd = f"$ ({proj_root.name}) {py} -u {rel_from_proj}"
         elif ext in (".js", ".mjs", ".cjs"):
             lang_label = "JavaScript"
             node = _find_bin("node", env)
             if not node:
                 return False, "Node.js (node) bulunamadı.", 400
+            cwd = root
             run_cmd = [node, str(target)]
+            display_cmd = f"$ node {rel}"
         elif ext in (".cpp", ".cc", ".cxx", ".c++", ".c"):
             is_c = ext == ".c"
             lang_label = "C" if is_c else "C++"
@@ -1734,7 +1933,12 @@ class CodeRunner:
                 return False, f"{lang_label} derleyicisi (clang/clang++) bulunamadı.", 400
             tmp_dir = tempfile.mkdtemp(prefix="korteks_cpp_")
             out_bin = str(Path(tmp_dir) / "app")
-            compile_cmd = [comp, "-O0", "-g"] + ([] if is_c else ["-std=c++20"]) + [str(target), "-o", out_bin]
+            cwd = root
+            compile_cmd = (
+                [comp, "-O0", "-g"]
+                + ([] if is_c else ["-std=c++20"])
+                + ["-I", str(root), "-I", str(target.parent), str(target), "-o", out_bin]
+            )
             run_cmd = [out_bin]
         elif ext == ".java":
             lang_label = "Java"
@@ -1748,7 +1952,16 @@ class CodeRunner:
             cls_m = re.search(r"\bpublic\s+class\s+([A-Za-z_]\w*)", src_txt) or re.search(r"\bclass\s+([A-Za-z_]\w*)", src_txt)
             cls_name = cls_m.group(1) if cls_m else target.stem
             fqcn = f"{pkg_m.group(1)}.{cls_name}" if pkg_m else cls_name
-            compile_cmd = [javac, "-d", tmp_dir, str(target)]
+            src_root = target.parent
+            if pkg_m:
+                depth = len(pkg_m.group(1).split("."))
+                cand = target.parent
+                for _ in range(depth):
+                    if cand.parent != cand:
+                        cand = cand.parent
+                src_root = cand
+            cwd = root
+            compile_cmd = [javac, "-sourcepath", str(src_root), "-d", tmp_dir, str(target)]
             run_cmd = [java, "-cp", tmp_dir, fqcn]
         elif ext == ".rs":
             lang_label = "Rust"
@@ -1759,12 +1972,14 @@ class CodeRunner:
                     return False, "Rust (cargo) bulunamadı. Kurulum: https://rustup.rs", 400
                 cwd = cargo_toml.parent
                 run_cmd = [cargo, "run", "--color=never"]
+                display_cmd = "$ cargo run"
             else:
                 rustc = _find_bin("rustc", env)
                 if not rustc:
                     return False, "Rust (rustc) bulunamadı. Kurulum: https://rustup.rs", 400
                 tmp_dir = tempfile.mkdtemp(prefix="korteks_rs_")
                 out_bin = str(Path(tmp_dir) / "app")
+                cwd = root
                 compile_cmd = [rustc, str(target), "-o", out_bin]
                 run_cmd = [out_bin]
         elif ext == ".cs":
@@ -1776,20 +1991,23 @@ class CodeRunner:
             if csproj is not None:
                 cwd = csproj.parent
                 run_cmd = [dotnet, "run", "--project", str(csproj)]
+                display_cmd = f"$ dotnet run --project {csproj.name}"
             else:
+                tfm = _detect_dotnet_tfm(dotnet, env)
                 tmp_dir = tempfile.mkdtemp(prefix="korteks_cs_")
                 tmp_p = Path(tmp_dir)
                 (tmp_p / "Program.cs").write_text(target.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
                 (tmp_p / "App.csproj").write_text(
-                    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
-                    '<TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
-                    '<Nullable>enable</Nullable></PropertyGroup></Project>',
+                    f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
+                    f'<TargetFramework>{tfm}</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+                    f'<Nullable>enable</Nullable></PropertyGroup></Project>',
                     encoding="utf-8",
                 )
                 cwd = tmp_p
                 run_cmd = [dotnet, "run", "--project", str(tmp_p / "App.csproj")]
+                display_cmd = f"$ dotnet run ({tfm}) {target.name}"
         else:
-            return False, f"'{ext or 'dosya'}' doğrudan çalıştırılamaz. (HTML/CSS için Önizleme kullan.)", 400
+            return False, f"'{ext or 'dosya'}' doğrudan çalıştırılamaz. (HTML/CSS için Önizle kullan.)", 400
 
         with self._lock:
             self._run_seq += 1
@@ -1801,7 +2019,7 @@ class CodeRunner:
             self.command_label = f"{lang_label} · {target.name}"
             self.exit_code = None
             self.duration_ms = 0
-            self.output = []
+            self.output = [f"{display_cmd}\n"] if display_cmd else []
             self._started_at = time.time()
 
         threading.Thread(
@@ -1895,6 +2113,208 @@ class CodeRunner:
 CODE_RUNNER = CodeRunner()
 
 
+class TerminalRunner:
+    """Real macOS PTY login shell (like VS Code integrated terminal, using $SHELL -l)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._master_fd: int | None = None
+        self._seq: int = 0
+        self._chunks: List[Tuple[int, str]] = []
+        self._cwd: str = ""
+        self._cols: int = 100
+        self._rows: int = 24
+        self._running: bool = False
+
+    def _default_shell(self) -> str:
+        sh = os.environ.get("SHELL") or "/bin/zsh"
+        return sh if Path(sh).is_file() else "/bin/zsh"
+
+    def _set_winsize(self, fd: int, rows: int, cols: int) -> None:
+        import fcntl
+        import struct
+        import termios
+        try:
+            winsize = struct.pack("HHHH", max(6, rows), max(20, cols), 0, 0)
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+        except OSError:
+            pass
+
+    def _append_output(self, text: str) -> None:
+        if not text:
+            return
+        with self._lock:
+            self._seq += 1
+            self._chunks.append((self._seq, text))
+            if len(self._chunks) > 1200:
+                self._chunks = self._chunks[-800:]
+
+    def ensure_started(self, cols: int = 100, rows: int = 24, python_path: str = "", force_restart: bool = False) -> Dict[str, Any]:
+        import pty
+        if force_restart:
+            self.stop()
+        with self._lock:
+            if self._running and self._proc is not None and self._proc.poll() is None and self._master_fd is not None:
+                if cols != self._cols or rows != self._rows:
+                    self._cols, self._rows = cols, rows
+                    self._set_winsize(self._master_fd, rows, cols)
+                return self._snapshot_locked(0)
+
+        root = _safe_project_root() or Path.home()
+        env = _extended_env()
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["LANG"] = env.get("LANG") or "en_US.UTF-8"
+        # Expose selected venv if user picked one in editor
+        if _is_valid_python_bin(python_path):
+            py_p = Path(python_path).expanduser()
+            env["PATH"] = f"{py_p.parent}:{env.get('PATH', '')}"
+            if py_p.parent.name == "bin" and (py_p.parent.parent / "pyvenv.cfg").is_file():
+                env["VIRTUAL_ENV"] = str(py_p.parent.parent)
+            _inject_python_qt_env(py_p, env)
+
+        master_fd, slave_fd = pty.openpty()
+        self._set_winsize(master_fd, rows, cols)
+        shell = self._default_shell()
+        try:
+            proc = subprocess.Popen(
+                [shell, "-l"],
+                cwd=str(root),
+                env=env,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception as exc:
+            os.close(master_fd)
+            os.close(slave_fd)
+            self._append_output(f"[terminal başlatılamadı: {exc}]\r\n")
+            with self._lock:
+                return self._snapshot_locked(0)
+        os.close(slave_fd)
+
+        with self._lock:
+            self._proc = proc
+            self._master_fd = master_fd
+            self._cwd = str(root)
+            self._cols = cols
+            self._rows = rows
+            self._running = True
+            self._chunks = []
+            self._seq += 1
+
+        threading.Thread(target=self._read_loop, args=(master_fd, proc), daemon=True).start()
+        return self.read_since(0)
+
+    def _read_loop(self, fd: int, proc: subprocess.Popen[bytes]) -> None:
+        import select
+        decoder_buf = b""
+        try:
+            while True:
+                try:
+                    rlist, _, _ = select.select([fd], [], [], 0.25)
+                except (OSError, ValueError):
+                    break
+                if fd in rlist:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    decoder_buf += chunk
+                    try:
+                        text = decoder_buf.decode("utf-8")
+                        decoder_buf = b""
+                    except UnicodeDecodeError:
+                        text = decoder_buf.decode("utf-8", errors="replace")
+                        decoder_buf = b""
+                    self._append_output(text)
+                elif proc.poll() is not None:
+                    break
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            with self._lock:
+                if self._master_fd == fd:
+                    self._master_fd = None
+                    self._proc = None
+                    self._running = False
+            self._append_output("\r\n[Oturum sonlandı — yeniden başlatmak için 'Yeni Oturum' tıkla]\r\n")
+
+    def _snapshot_locked(self, since: int) -> Dict[str, Any]:
+        if since <= 0:
+            data = "".join(t for _, t in self._chunks)
+        else:
+            data = "".join(t for seq, t in self._chunks if seq > since)
+        return {
+            "running": self._running and self._proc is not None and self._proc.poll() is None,
+            "seq": self._seq,
+            "cwd": self._cwd,
+            "shell": Path(self._default_shell()).name,
+            "data": data,
+        }
+
+    def read_since(self, since: int = 0) -> Dict[str, Any]:
+        with self._lock:
+            return self._snapshot_locked(since)
+
+    def write(self, data: str) -> Tuple[bool, str]:
+        with self._lock:
+            fd = self._master_fd
+            alive = self._running and fd is not None
+        if not alive or fd is None:
+            return False, "Terminal oturumu aktif değil."
+        try:
+            os.write(fd, data.encode("utf-8"))
+            return True, "OK"
+        except OSError as exc:
+            return False, str(exc)
+
+    def resize(self, cols: int, rows: int) -> bool:
+        with self._lock:
+            fd = self._master_fd
+            self._cols, self._rows = cols, rows
+        if fd is not None:
+            self._set_winsize(fd, rows, cols)
+            return True
+        return False
+
+    def clear(self) -> None:
+        with self._lock:
+            self._chunks = []
+
+    def stop(self) -> Tuple[bool, str]:
+        with self._lock:
+            proc = self._proc
+            fd = self._master_fd
+            self._running = False
+            self._proc = None
+            self._master_fd = None
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), 15)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return True, "Durduruldu"
+
+
+TERM_RUNNER = TerminalRunner()
+
+
 def _get_hub() -> BrainHub:
     global HUB
     if HUB is None:
@@ -1930,6 +2350,30 @@ class BrainHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
             self._send_json(200, {"ok": True, "service": "jarvis-brain"})
+            return
+        if path == "/api/code/interpreters":
+            root = _safe_project_root()
+            interpreters = _discover_python_interpreters(root)
+            st = _load_state().get("settings") or {}
+            saved_py = str(st.get("pythonPath") or "")
+            saved_mode = str(st.get("pythonRunMode") or "auto")
+            if not saved_py or not _is_valid_python_bin(saved_py):
+                saved_py = interpreters[0]["path"] if interpreters else ""
+            self._send_json(200, {
+                "ok": True,
+                "interpreters": interpreters,
+                "selected": saved_py,
+                "runMode": saved_mode if saved_mode in ("auto", "module", "script") else "auto",
+            })
+            return
+        if path == "/api/term/status":
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            self._send_json(200, TERM_RUNNER.read_since(since))
             return
         if path == "/api/code/status":
             self._send_json(200, CODE_RUNNER.status())
@@ -2193,6 +2637,12 @@ class BrainHandler(BaseHTTPRequestHandler):
                     cur["autoSend"] = bool(inc["autoSend"])
                 if "hudSfx" in inc:
                     cur["hudSfx"] = bool(inc["hudSfx"])
+                if "pythonPath" in inc:
+                    raw_py = str(inc.get("pythonPath") or "").strip()
+                    if raw_py == "" or _is_valid_python_bin(raw_py):
+                        cur["pythonPath"] = raw_py
+                if inc.get("pythonRunMode") in ("auto", "module", "script"):
+                    cur["pythonRunMode"] = inc["pythonRunMode"]
                 st["settings"] = cur
             if body.get("targetDir"):
                 raw_dir = str(body["targetDir"]).strip()
@@ -2341,6 +2791,47 @@ class BrainHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "error": str(exc)})
             return
 
+        if path == "/api/term/start":
+            st_cfg = _load_state().get("settings") or {}
+            python_path = str(body.get("pythonPath") or st_cfg.get("pythonPath") or "")
+            cols = max(20, min(300, int(body.get("cols") or 100)))
+            rows = max(6, min(100, int(body.get("rows") or 24)))
+            force = bool(body.get("restart", False))
+            st = TERM_RUNNER.ensure_started(cols=cols, rows=rows, python_path=python_path, force_restart=force)
+            self._send_json(200, {"ok": True, "status": st})
+            return
+
+        if path == "/api/term/write":
+            ok, msg = TERM_RUNNER.write(str(body.get("data") or ""))
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if path == "/api/term/resize":
+            cols = max(20, min(300, int(body.get("cols") or 100)))
+            rows = max(6, min(100, int(body.get("rows") or 24)))
+            TERM_RUNNER.resize(cols, rows)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/term/stop":
+            ok, msg = TERM_RUNNER.stop()
+            self._send_json(200, {"ok": ok, "message": msg})
+            return
+
+        if path == "/api/term/clear":
+            TERM_RUNNER.clear()
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/term/open-external":
+            root = _safe_project_root() or Path.home()
+            try:
+                subprocess.Popen(["open", "-a", "Terminal", str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._send_json(200, {"ok": True})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
         if path == "/api/code/run":
             root = _safe_project_root()
             if root is None:
@@ -2348,7 +2839,16 @@ class BrainHandler(BaseHTTPRequestHandler):
                 return
             rel = str(body.get("rel") or "")
             stdin_text = str(body.get("stdin") or "")
-            ok, msg, code = CODE_RUNNER.start(root, rel, stdin_text)
+            st_cfg = _load_state().get("settings") or {}
+            python_path = str(body.get("pythonPath") or st_cfg.get("pythonPath") or "")
+            run_mode = str(body.get("runMode") or st_cfg.get("pythonRunMode") or "auto")
+            custom_module = str(body.get("customModule") or "")
+            ok, msg, code = CODE_RUNNER.start(
+                root, rel, stdin_text,
+                python_path=python_path,
+                run_mode=run_mode,
+                custom_module=custom_module,
+            )
             self._send_json(code, {"ok": ok, "message": msg, "status": CODE_RUNNER.status()})
             return
 

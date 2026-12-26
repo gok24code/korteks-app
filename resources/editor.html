@@ -276,6 +276,7 @@
     <div class="tb-actions">
       <select class="ed-select" id="edFileSelect"></select>
       <button class="btn run-btn" id="edRunBtn" title="Çalıştır (Cmd+R)">▶ Çalıştır</button>
+      <button class="btn" id="edTermBtn" title="Terminal Aç/Kapat (Cmd+J)">Terminal</button>
       <button class="btn" id="edPreviewBtn" title="HTML/CSS/JS Canlı Önizleme">Önizle</button>
       <button class="btn" id="edFindBtn" title="Bul / Değiştir (Cmd+F)">Bul</button>
       <button class="btn" id="edNewBtn" title="Yeni dosya oluştur">+ Yeni</button>
@@ -320,21 +321,32 @@
       </div>
       <section class="output-pane" id="outputPane">
         <div class="output-head">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span id="outTitle">Çıktı</span>
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <div class="drawer-tabs">
+              <button class="drawer-tab active" id="tabOutputBtn">Çıktı</button>
+              <button class="drawer-tab" id="tabTermBtn">Terminal</button>
+            </div>
+            <span id="outTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Hazır</span>
             <span class="output-status-pill" id="outPill">Hazır</span>
             <span id="outTime"></span>
           </div>
-          <div style="display:flex;gap:5px;">
+          <div style="display:flex;gap:5px;flex-shrink:0;">
+            <button class="btn" id="termRestartBtn" style="padding:2px 8px;font-size:10px;display:none;" title="Yeni shell oturumu başlat">Yeni Oturum</button>
+            <button class="btn" id="termExtBtn" style="padding:2px 8px;font-size:10px;display:none;" title="macOS Terminal.app ile aç">Terminal.app</button>
             <button class="btn" id="outClearBtn" style="padding:2px 8px;font-size:10px;">Temizle</button>
             <button class="btn" id="outCloseBtn" style="padding:2px 8px;font-size:10px;">✕</button>
           </div>
         </div>
-        <div class="output-body" id="outputBody"></div>
-        <div class="stdin-row">
-          <span style="font-family:var(--mono);font-size:10px;color:var(--accent);">STDIN ▸</span>
-          <input class="stdin-input" id="stdinInput" placeholder="Çalışan programa girdi yazıp Enter'a bas (input / cin / Scanner)…" autocomplete="off" />
-          <button class="btn" id="stdinSendBtn" style="padding:2px 8px;font-size:10px;">Gönder</button>
+        <div class="drawer-view active" id="viewOutput">
+          <div class="output-body" id="outputBody"></div>
+          <div class="stdin-row">
+            <span style="font-family:var(--mono);font-size:10px;color:var(--accent);">STDIN ▸</span>
+            <input class="stdin-input" id="stdinInput" placeholder="Çalışan programa girdi yazıp Enter'a bas (input / cin / Scanner)…" autocomplete="off" />
+            <button class="btn" id="stdinSendBtn" style="padding:2px 8px;font-size:10px;">Gönder</button>
+          </div>
+        </div>
+        <div class="drawer-view" id="viewTerm">
+          <div class="pty-screen" id="termBody" tabindex="0" title="Tıkla ve doğrudan yaz (gerçek macOS login shell — Tab, ↑/↓, Ctrl+C, Ctrl+L)"></div>
         </div>
       </section>
     </div>
@@ -344,10 +356,19 @@
     <div class="sb-group">
       <span class="sb-msg" id="edStatus">Hazır</span>
       <span id="edCount"></span>
+      <span class="py-controls" id="pyControls">
+        <select class="sb-select" id="pyEnvSelect" title="Python Interpreter (.venv / conda / sistem)"></select>
+        <select class="sb-select" id="pyModeSelect" title="Python çalıştırma modu">
+          <option value="auto">Oto (Paket→-m)</option>
+          <option value="module">python -m</option>
+          <option value="script">Script</option>
+        </select>
+        <input class="sb-input" id="pyModInput" placeholder="modül (ör. uygulama)" title="Boş bırakırsan dosyadan otomatik türetilir" autocomplete="off" />
+      </span>
     </div>
     <div class="sb-group">
       <span id="edCursor">Sat 1, Süt 1</span>
-      <span>Cmd+T: Hızlı Aç · Cmd+R: Çalıştır · Cmd+F: Bul · Cmd+/: Yorum · Cmd+S: Kaydet</span>
+      <span>Cmd+T: Aç · Cmd+R: Çalıştır · Cmd+J: Terminal · Cmd+F: Bul · Cmd+/: Yorum</span>
     </div>
   </footer>
 </div>
@@ -905,6 +926,106 @@
   const qoBackdrop = document.getElementById("qoBackdrop");
   const qoInput = document.getElementById("qoInput");
   const qoList = document.getElementById("qoList");
+  const pyControls = document.getElementById("pyControls");
+  const pyEnvSelect = document.getElementById("pyEnvSelect");
+  const pyModeSelect = document.getElementById("pyModeSelect");
+  const pyModInput = document.getElementById("pyModInput");
+  let selectedPythonPath = "";
+  let selectedPythonMode = "auto";
+
+  function updateRunButtonLabel() {
+    if (isCodeRunning) {
+      edRunBtn.textContent = "■ Durdur";
+      return;
+    }
+    if (edCurrentLang === "html" || edCurrentLang === "css") {
+      edRunBtn.textContent = `▶ Önizle (${LANG_LABEL[edCurrentLang]})`;
+      edRunBtn.title = "Canlı Önizleme (Cmd+R)";
+    } else if (["python", "js", "c", "java", "rust", "csharp"].includes(edCurrentLang)) {
+      edRunBtn.textContent = `▶ Çalıştır (${LANG_LABEL[edCurrentLang]})`;
+      edRunBtn.title = `${LANG_LABEL[edCurrentLang]} çalıştır (Cmd+R)`;
+    } else {
+      edRunBtn.textContent = "▶ Çalıştır";
+      edRunBtn.title = "Çalıştır (Cmd+R)";
+    }
+  }
+
+  function updatePyControlsVisibility() {
+    const isPy = edCurrentLang === "python";
+    pyControls.classList.toggle("show", isPy);
+    pyModInput.classList.toggle("show", isPy && pyModeSelect.value === "module");
+    updateRunButtonLabel();
+  }
+
+  async function loadPythonInterpreters() {
+    try {
+      const res = await fetch("/api/code/interpreters");
+      const data = await res.json();
+      if (!data.ok) return;
+      pyEnvSelect.innerHTML = "";
+      (data.interpreters || []).forEach(it => {
+        const opt = document.createElement("option");
+        opt.value = it.path;
+        opt.textContent = it.label;
+        opt.title = it.path;
+        pyEnvSelect.appendChild(opt);
+      });
+      const customOpt = document.createElement("option");
+      customOpt.value = "__custom__";
+      customOpt.textContent = "Özel yol gir…";
+      pyEnvSelect.appendChild(customOpt);
+
+      if (data.selected) {
+        if (!Array.from(pyEnvSelect.options).some(o => o.value === data.selected)) {
+          const o = document.createElement("option");
+          o.value = data.selected;
+          o.textContent = data.selected.split("/").slice(-3).join("/");
+          pyEnvSelect.insertBefore(o, customOpt);
+        }
+        pyEnvSelect.value = data.selected;
+        selectedPythonPath = data.selected;
+      }
+      selectedPythonMode = data.runMode || "auto";
+      pyModeSelect.value = selectedPythonMode;
+      updatePyControlsVisibility();
+    } catch {}
+  }
+
+  async function savePythonPref(partial) {
+    try {
+      await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: partial })
+      });
+    } catch {}
+  }
+
+  pyEnvSelect.addEventListener("change", async () => {
+    if (pyEnvSelect.value === "__custom__") {
+      const p = prompt("Python binary yolu (ör. /path/to/.venv/bin/python):", selectedPythonPath);
+      if (!p || !p.trim()) {
+        pyEnvSelect.value = selectedPythonPath;
+        return;
+      }
+      const clean = p.trim();
+      selectedPythonPath = clean;
+      await savePythonPref({ pythonPath: clean });
+      await loadPythonInterpreters();
+      showToast(`Interpreter: ${clean}`);
+      return;
+    }
+    selectedPythonPath = pyEnvSelect.value;
+    await savePythonPref({ pythonPath: selectedPythonPath });
+    showToast(`Interpreter seçildi: ${pyEnvSelect.selectedOptions[0]?.textContent || selectedPythonPath}`);
+  });
+
+  pyModeSelect.addEventListener("change", async () => {
+    selectedPythonMode = pyModeSelect.value;
+    updatePyControlsVisibility();
+    await savePythonPref({ pythonRunMode: selectedPythonMode });
+    if (selectedPythonMode === "module") pyModInput.focus();
+  });
 
   const openTabs = new Map(); // rel -> { rel, name, content, dirty, selStart, selEnd, scrollTop }
 
@@ -985,6 +1106,7 @@
       edCurrentRel = rel;
       edCurrentLang = detectLang(rel);
       langBadge.textContent = LANG_LABEL[edCurrentLang] || "Plain";
+      updatePyControlsVisibility();
       edFileSelect.value = rel;
       expandParents(rel);
       edArea.value = t.content;
@@ -1017,6 +1139,7 @@
       edCurrentRel = rel;
       edCurrentLang = detectLang(rel);
       langBadge.textContent = LANG_LABEL[edCurrentLang] || "Plain";
+      updatePyControlsVisibility();
       edFileSelect.value = rel;
       expandParents(rel);
       edArea.value = data.content || "";
@@ -1409,6 +1532,12 @@
 
   function refreshPreview() {
     const htmlRel = resolvePreviewHtmlRel();
+    if (!htmlRel && edCurrentLang === "css") {
+      previewTitle.textContent = `CSS Önizleme · ${edCurrentRel.split("/").pop()}`;
+      previewFrame.removeAttribute("src");
+      previewFrame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${edArea.value}</style></head><body><h1>Korteks CSS Önizleme</h1><p>Bu sayfa aktif CSS dosyanı canlı olarak uygular.</p><button>Örnek Buton</button></body></html>`;
+      return;
+    }
     if (!htmlRel) {
       previewTitle.textContent = "HTML dosyası bulunamadı";
       previewFrame.srcdoc = `<body style="font-family:sans-serif;padding:24px;color:#555;">Önizlemek için bir <b>.html</b> dosyası aç veya projede <b>index.html</b> oluştur.</body>`;
@@ -1433,17 +1562,69 @@
   let runPollTimer = 0;
   let isCodeRunning = false;
 
-  function renderOutputWithLinks(rawText) {
-    const safe = escapeHtml(rawText || "");
-    // Match file:line(:col), Python File "...", line N, or C#/Rust (line,col)
-    const linked = safe
+  function formatLineSemantic(escapedLine, hasAnsi) {
+    // Turn file:line / Python File "...", line N / C# (line,col) into clickable error jumps
+    let s = escapedLine
       .replace(/(File &quot;([^&]+)&quot;, line (\d+))/g, (_, full, fp, ln) =>
         `<span class="err-jump" data-file="${fp}" data-line="${ln}">${full}</span>`)
       .replace(/([\w./\\-]+\.(?:py|rs|cpp|cc|cxx|c|h|hpp|java|cs|js|mjs|ts|html|css)):(\d+)(?::(\d+))?/g, (full, fp, ln, col) =>
         `<span class="err-jump" data-file="${fp}" data-line="${ln}" data-col="${col || 1}">${full}</span>`)
       .replace(/([\w./\\-]+\.cs)\((\d+),(\d+)\)/g, (full, fp, ln, col) =>
         `<span class="err-jump" data-file="${fp}" data-line="${ln}" data-col="${col}">${full}</span>`);
-    outputBody.innerHTML = linked;
+
+    if (hasAnsi) return s;
+    const raw = escapedLine.trim();
+    if (/^(?:\[[^\]]+\]\s*)?\$\s/.test(raw)) return `<span class="t-cmd">${s}</span>`;
+    if (/^(?:Traceback\b|Error\b|FATAL\b|Exception\b|error(?:\[E\d+\])?:|\^C$|\[Korteks hata\]|\[terminal hata\])|\b(?:ModuleNotFoundError|ImportError|SyntaxError|TypeError|ValueError|NameError|AttributeError|KeyError|IndexError|RuntimeError|ZeroDivisionError|Segmentation fault|Exception in thread)\b/.test(raw)) {
+      return `<span class="t-err">${s}</span>`;
+    }
+    if (/\b(?:warning|warn|deprecated)\b/i.test(raw)) return `<span class="t-warn">${s}</span>`;
+    if (/\b(?:passed|success|built with|ok \(0\)|done)\b|[✓✔]/i.test(raw)) return `<span class="t-ok">${s}</span>`;
+    if (/^&gt;\s/.test(raw)) return `<span class="t-info">${s}</span>`;
+    return s;
+  }
+
+  function ansiToHtml(rawText) {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lines = text.split("\n");
+    const sgrRx = /\x1b\[([0-9;]*)m/g;
+    return lines.map(line => {
+      const hasAnsi = /\x1b\[[0-9;]*m/.test(line);
+      if (!hasAnsi) {
+        return formatLineSemantic(escapeHtml(line), false);
+      }
+      let out = "";
+      let last = 0;
+      let fg = "";
+      let bold = false;
+      let dim = false;
+      let m;
+      const emit = (seg) => {
+        if (!seg) return;
+        const body = formatLineSemantic(escapeHtml(seg), true);
+        const cls = [fg, bold ? "t-bold" : "", dim ? "t-dim" : ""].filter(Boolean).join(" ");
+        out += cls ? `<span class="${cls}">${body}</span>` : body;
+      };
+      while ((m = sgrRx.exec(line)) !== null) {
+        emit(line.slice(last, m.index));
+        const codes = (m[1] || "0").split(";").map(n => parseInt(n || "0", 10));
+        for (const c of codes) {
+          if (c === 0) { fg = ""; bold = false; dim = false; }
+          else if (c === 1) bold = true;
+          else if (c === 2) dim = true;
+          else if (c === 22) { bold = false; dim = false; }
+          else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) fg = `a-${c}`;
+          else if (c === 39) fg = "";
+        }
+        last = sgrRx.lastIndex;
+      }
+      emit(line.slice(last));
+      return out;
+    }).join("\n");
+  }
+
+  function renderOutputWithLinks(rawText) {
+    outputBody.innerHTML = ansiToHtml(rawText || "");
     outputBody.scrollTop = outputBody.scrollHeight;
   }
 
@@ -1462,7 +1643,7 @@
     if (!st) return;
     const state = st.state || "idle";
     isCodeRunning = state === "running";
-    edRunBtn.textContent = isCodeRunning ? "■ Durdur" : "▶ Çalıştır";
+    updateRunButtonLabel();
     edRunBtn.classList.toggle("stop", isCodeRunning);
     outTitle.textContent = st.command || "Çıktı";
     outPill.className = "output-status-pill " + (state === "running" ? "running" : (state === "done" ? "ok" : (state === "error" ? "err" : "")));
@@ -1497,12 +1678,19 @@
       return;
     }
     outputPane.classList.add("open");
+    switchDrawerTab("output", true);
     outputBody.textContent = "Başlatılıyor…";
     try {
       const res = await fetch("/api/code/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rel: edCurrentRel, stdin: "" })
+        body: JSON.stringify({
+          rel: edCurrentRel,
+          stdin: "",
+          pythonPath: selectedPythonPath,
+          runMode: selectedPythonMode,
+          customModule: pyModInput.value.trim()
+        })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -1535,8 +1723,369 @@
   }
 
   edRunBtn.addEventListener("click", runActiveFile);
-  document.getElementById("outClearBtn").addEventListener("click", () => { outputBody.textContent = ""; });
-  document.getElementById("outCloseBtn").addEventListener("click", () => outputPane.classList.remove("open"));
+
+  // ---- Live macOS PTY Login Shell Terminal (Cmd+J) ----
+  const edTermBtn = document.getElementById("edTermBtn");
+  const tabOutputBtn = document.getElementById("tabOutputBtn");
+  const tabTermBtn = document.getElementById("tabTermBtn");
+  const viewOutput = document.getElementById("viewOutput");
+  const viewTerm = document.getElementById("viewTerm");
+  const termBody = document.getElementById("termBody");
+  const termRestartBtn = document.getElementById("termRestartBtn");
+  const termExtBtn = document.getElementById("termExtBtn");
+  let activeDrawerTab = "output";
+  let termPollTimer = 0;
+  let termSeq = 0;
+  // Per-cell terminal buffer so zsh-autosuggestions, 256-color/truecolor ANSI, and cursor position render accurately
+  let ptyRows = [[]]; // each row: Array<{ ch: string, st: string }>
+  let ptyCol = 0;
+  let ptyState = { fg: "", bg: "", bold: false, dim: false, italic: false, ul: false };
+
+  const ANSI16 = {
+    30: "#4b5563", 31: "#ef4444", 32: "#22c55e", 33: "#eab308",
+    34: "#3b82f6", 35: "#a855f7", 36: "#06b6d4", 37: "#e5e7eb",
+    90: "#6b7280", 91: "#f87171", 92: "#4ade80", 93: "#facc15",
+    94: "#60a5fa", 95: "#c084fc", 96: "#22d3ee", 97: "#ffffff",
+  };
+
+  function xterm256ToHex(n) {
+    if (n < 0 || n > 255) return "";
+    if (n < 8) return ANSI16[30 + n];
+    if (n < 16) return ANSI16[90 + (n - 8)];
+    if (n >= 232) {
+      const v = 8 + (n - 232) * 10;
+      return `rgb(${v},${v},${v})`;
+    }
+    const idx = n - 16;
+    const steps = [0, 95, 135, 175, 215, 255];
+    const r = steps[Math.floor(idx / 36) % 6];
+    const g = steps[Math.floor(idx / 6) % 6];
+    const b = steps[idx % 6];
+    return `rgb(${r},${g},${b})`;
+  }
+
+  function ptyStyleCss(st) {
+    let css = "";
+    if (st.fg) css += `color:${st.fg};`;
+    if (st.bg) css += `background:${st.bg};`;
+    if (st.bold) css += "font-weight:700;";
+    if (st.dim) css += "opacity:0.55;";
+    if (st.italic) css += "font-style:italic;";
+    if (st.ul) css += "text-decoration:underline;";
+    return css;
+  }
+
+  function applySgrParams(paramStr) {
+    const codes = (paramStr || "0").split(";").map(n => parseInt(n || "0", 10));
+    for (let k = 0; k < codes.length; k++) {
+      const c = codes[k];
+      if (c === 0) {
+        ptyState = { fg: "", bg: "", bold: false, dim: false, italic: false, ul: false };
+      } else if (c === 1) ptyState.bold = true;
+      else if (c === 2) ptyState.dim = true;
+      else if (c === 3) ptyState.italic = true;
+      else if (c === 4) ptyState.ul = true;
+      else if (c === 22) { ptyState.bold = false; ptyState.dim = false; }
+      else if (c === 23) ptyState.italic = false;
+      else if (c === 24) ptyState.ul = false;
+      else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) ptyState.fg = ANSI16[c] || "";
+      else if (c === 39) ptyState.fg = "";
+      else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) ptyState.bg = ANSI16[c - 10] || "";
+      else if (c === 49) ptyState.bg = "";
+      else if (c === 38 || c === 48) {
+        const isFg = c === 38;
+        if (codes[k + 1] === 5 && codes[k + 2] !== undefined) {
+          const col = xterm256ToHex(codes[k + 2]);
+          if (isFg) ptyState.fg = col; else ptyState.bg = col;
+          k += 2;
+        } else if (codes[k + 1] === 2 && codes[k + 4] !== undefined) {
+          const col = `rgb(${codes[k + 2]},${codes[k + 3]},${codes[k + 4]})`;
+          if (isFg) ptyState.fg = col; else ptyState.bg = col;
+          k += 4;
+        }
+      }
+    }
+  }
+
+  function renderPtyScreen() {
+    const lastRowIdx = ptyRows.length - 1;
+    const htmlLines = ptyRows.map((row, rIdx) => {
+      const isCursorRow = rIdx === lastRowIdx;
+      let out = "";
+      let runText = "";
+      let runStyle = "";
+      const flushRun = () => {
+        if (!runText) return;
+        const esc = escapeHtml(runText);
+        out += runStyle ? `<span style="${runStyle}">${esc}</span>` : esc;
+        runText = "";
+      };
+
+      const maxCols = isCursorRow ? Math.max(row.length, ptyCol) : row.length;
+      for (let c = 0; c < maxCols; c++) {
+        const cell = row[c] || { ch: " ", st: "" };
+        if (isCursorRow && c === ptyCol) {
+          flushRun();
+          const curCh = row[c] ? escapeHtml(row[c].ch) : "&nbsp;";
+          out += `<span class="pty-cursor">${curCh}</span>`;
+          runStyle = "";
+          continue;
+        }
+        if (cell.st !== runStyle) {
+          flushRun();
+          runStyle = cell.st;
+        }
+        runText += cell.ch;
+      }
+      flushRun();
+      if (isCursorRow && ptyCol >= maxCols) {
+        out += `<span class="pty-cursor">&nbsp;</span>`;
+      }
+      return out;
+    });
+    termBody.innerHTML = htmlLines.join("\n");
+    termBody.scrollTop = termBody.scrollHeight;
+  }
+
+  function applyPtyChunk(raw) {
+    if (!raw) return;
+    const s = raw
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[\?\d+[hl]/g, "")
+      .replace(/\x1b[=>]/g, "");
+
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\x1b" && s[i + 1] === "[") {
+        let j = i + 2;
+        while (j < s.length && !/[A-Za-z]/.test(s[j])) j++;
+        if (j < s.length) {
+          const code = s[j];
+          const params = s.slice(i + 2, j);
+          const row = ptyRows[ptyRows.length - 1];
+          if (code === "m") {
+            applySgrParams(params);
+          } else if (code === "K") {
+            const mode = parseInt(params || "0", 10) || 0;
+            if (mode === 0) row.length = Math.min(row.length, ptyCol);
+            else if (mode === 1) { for (let k = 0; k < Math.min(row.length, ptyCol); k++) row[k] = { ch: " ", st: "" }; }
+            else if (mode === 2) { row.length = 0; ptyCol = 0; }
+          } else if (code === "J" && (params === "2" || params === "3")) {
+            ptyRows = [[]];
+            ptyCol = 0;
+          } else if (code === "D") {
+            ptyCol = Math.max(0, ptyCol - (parseInt(params || "1", 10) || 1));
+          } else if (code === "C") {
+            ptyCol += (parseInt(params || "1", 10) || 1);
+          } else if (code === "G") {
+            ptyCol = Math.max(0, (parseInt(params || "1", 10) || 1) - 1);
+          } else if (code === "P") {
+            const n = parseInt(params || "1", 10) || 1;
+            row.splice(ptyCol, n);
+          }
+          i = j + 1;
+          continue;
+        }
+      }
+      if (ch === "\r") {
+        ptyCol = 0;
+        i++;
+        continue;
+      }
+      if (ch === "\n") {
+        ptyRows.push([]);
+        ptyCol = 0;
+        if (ptyRows.length > 900) ptyRows = ptyRows.slice(-700);
+        i++;
+        continue;
+      }
+      if (ch === "\b") {
+        ptyCol = Math.max(0, ptyCol - 1);
+        i++;
+        continue;
+      }
+      if (ch === "\x07") {
+        i++;
+        continue;
+      }
+      const row = ptyRows[ptyRows.length - 1];
+      while (row.length < ptyCol) row.push({ ch: " ", st: "" });
+      row[ptyCol] = { ch, st: ptyStyleCss(ptyState) };
+      ptyCol++;
+      i++;
+    }
+    renderPtyScreen();
+  }
+
+  termBody.addEventListener("click", e => {
+    const el = e.target.closest(".err-jump");
+    if (el) {
+      const rawFile = (el.dataset.file || "").replace(/\\/g, "/");
+      const ln = Number(el.dataset.line) || 1;
+      const col = Number(el.dataset.col) || 1;
+      const match = edFilesCache.find(f => f.rel === rawFile || rawFile.endsWith("/" + f.rel) || f.name === rawFile.split("/").pop());
+      if (match) openFile(match.rel, ln, col);
+      else if (edCurrentRel) jumpToLine(ln, col);
+      return;
+    }
+    termBody.focus();
+  });
+
+  function calcTermDims() {
+    const rect = termBody.getBoundingClientRect();
+    const cols = Math.max(40, Math.floor((rect.width - 24) / 7.4));
+    const rows = Math.max(8, Math.floor((rect.height - 20) / 18));
+    return { cols, rows };
+  }
+
+  async function startPtySession(restart = false) {
+    const { cols, rows } = calcTermDims();
+    if (restart) {
+      ptyRows = [[]];
+      ptyCol = 0;
+      ptyState = { fg: "", bg: "", bold: false, dim: false, italic: false, ul: false };
+      termSeq = 0;
+      termBody.innerHTML = "";
+    }
+    try {
+      const res = await fetch("/api/term/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cols, rows, pythonPath: selectedPythonPath, restart })
+      });
+      const data = await res.json();
+      if (data.status) {
+        termSeq = data.status.seq || 0;
+        if (data.status.data) applyPtyChunk(data.status.data);
+        outTitle.textContent = `${data.status.shell || "zsh"} · ${(data.status.cwd || "").split("/").pop() || "~"}`;
+      }
+      if (!termPollTimer) {
+        termPollTimer = setInterval(pollPtyStream, 75);
+      }
+    } catch {
+      showToast("Terminal oturumu başlatılamadı.");
+    }
+  }
+
+  async function pollPtyStream() {
+    if (!outputPane.classList.contains("open") || activeDrawerTab !== "term") return;
+    try {
+      const res = await fetch(`/api/term/status?since=${termSeq}`);
+      const st = await res.json();
+      if (st.seq > termSeq) {
+        termSeq = st.seq;
+        if (st.data) applyPtyChunk(st.data);
+      }
+    } catch {}
+  }
+
+  async function writePty(data) {
+    if (!data) return;
+    try {
+      await fetch("/api/term/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data })
+      });
+      setTimeout(pollPtyStream, 25);
+    } catch {}
+  }
+
+  termBody.addEventListener("keydown", e => {
+    // Let Cmd+V paste, Cmd+C copy if text is selected, Cmd+J toggle terminal
+    if (e.metaKey && e.key.toLowerCase() === "c" && window.getSelection()?.toString()) return;
+    if (e.metaKey && e.key.toLowerCase() === "v") return;
+    if (e.metaKey && (e.key.toLowerCase() === "j" || e.key.toLowerCase() === "s" || e.key.toLowerCase() === "t")) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.ctrlKey && !e.metaKey && e.key.length === 1) {
+      const code = e.key.toUpperCase().charCodeAt(0) - 64;
+      if (code >= 1 && code <= 26) {
+        if (code === 12) { ptyRows = [[]]; ptyCol = 0; } // Ctrl+L clear
+        writePty(String.fromCharCode(code));
+        return;
+      }
+    }
+    const keyMap = {
+      Enter: "\r",
+      Backspace: "\x7f",
+      Tab: "\t",
+      Escape: "\x1b",
+      ArrowUp: "\x1b[A",
+      ArrowDown: "\x1b[B",
+      ArrowRight: "\x1b[C",
+      ArrowLeft: "\x1b[D",
+      Home: "\x1b[H",
+      End: "\x1b[F",
+      Delete: "\x1b[3~",
+    };
+    if (keyMap[e.key]) {
+      writePty(keyMap[e.key]);
+    } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+      writePty(e.key);
+    }
+  });
+
+  termBody.addEventListener("paste", e => {
+    const txt = e.clipboardData?.getData("text");
+    if (txt) {
+      e.preventDefault();
+      writePty(txt);
+    }
+  });
+
+  function switchDrawerTab(tab, openDrawer = true) {
+    activeDrawerTab = tab;
+    if (openDrawer) outputPane.classList.add("open");
+    tabOutputBtn.classList.toggle("active", tab === "output");
+    tabTermBtn.classList.toggle("active", tab === "term");
+    viewOutput.classList.toggle("active", tab === "output");
+    viewTerm.classList.toggle("active", tab === "term");
+    edTermBtn.classList.toggle("active", outputPane.classList.contains("open") && tab === "term");
+    termRestartBtn.style.display = tab === "term" ? "inline-block" : "none";
+    termExtBtn.style.display = tab === "term" ? "inline-block" : "none";
+    if (tab === "term") {
+      startPtySession(false);
+      setTimeout(() => termBody.focus(), 40);
+    }
+  }
+
+  tabOutputBtn.addEventListener("click", () => switchDrawerTab("output", true));
+  tabTermBtn.addEventListener("click", () => switchDrawerTab("term", true));
+  edTermBtn.addEventListener("click", () => {
+    if (outputPane.classList.contains("open") && activeDrawerTab === "term") {
+      outputPane.classList.remove("open");
+      edTermBtn.classList.remove("active");
+    } else {
+      switchDrawerTab("term", true);
+    }
+  });
+  termRestartBtn.addEventListener("click", () => startPtySession(true));
+  termExtBtn.addEventListener("click", async () => {
+    try {
+      await fetch("/api/term/open-external", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    } catch {}
+  });
+
+  document.getElementById("outClearBtn").addEventListener("click", async () => {
+    if (activeDrawerTab === "term") {
+      ptyRows = [[]];
+      ptyCol = 0;
+      renderPtyScreen();
+      try { await fetch("/api/term/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch {}
+      writePty("\x0c");
+      termBody.focus();
+    } else {
+      outputBody.textContent = "";
+    }
+  });
+  document.getElementById("outCloseBtn").addEventListener("click", () => {
+    outputPane.classList.remove("open");
+    edTermBtn.classList.remove("active");
+  });
   document.getElementById("stdinSendBtn").addEventListener("click", sendStdinLine);
   stdinInput.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendStdinLine(); } });
 
@@ -1612,6 +2161,7 @@
     const k = e.key.toLowerCase();
     if (mod && k === "s") { e.preventDefault(); saveFile(); }
     else if (mod && k === "r") { e.preventDefault(); runActiveFile(); }
+    else if (mod && k === "j") { e.preventDefault(); edTermBtn.click(); }
     else if (mod && k === "t") { e.preventDefault(); openQuickOpen(); }
     else if (mod && k === "f") { e.preventDefault(); openFindBar(false); }
     else if (mod && k === "h") { e.preventDefault(); openFindBar(true); }
@@ -1656,6 +2206,7 @@
   const initRel = new URLSearchParams(window.location.search).get("file") || "";
   (async () => {
     await syncTheme();
+    await loadPythonInterpreters();
     await refreshFiles(initRel);
     updateGutterAndHighlight();
   })();
