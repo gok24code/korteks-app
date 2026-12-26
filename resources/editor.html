@@ -263,6 +263,7 @@
   .toast.show { opacity: 1; transform: translateY(0); }
 </style>
 <link rel="stylesheet" href="/hud/iron-hud.css" />
+<link rel="stylesheet" href="/hud/editor-pro.css" />
 </head>
 <body>
 <div class="app">
@@ -274,8 +275,11 @@
     </div>
     <div class="tb-actions">
       <select class="ed-select" id="edFileSelect"></select>
+      <button class="btn run-btn" id="edRunBtn" title="Çalıştır (Cmd+R)">▶ Çalıştır</button>
+      <button class="btn" id="edPreviewBtn" title="HTML/CSS/JS Canlı Önizleme">Önizle</button>
+      <button class="btn" id="edFindBtn" title="Bul / Değiştir (Cmd+F)">Bul</button>
       <button class="btn" id="edNewBtn" title="Yeni dosya oluştur">+ Yeni</button>
-      <button class="btn" id="edRefreshBtn" title="Yenile (Cmd+R)">↻</button>
+      <button class="btn" id="edRefreshBtn" title="Yenile">↻</button>
       <button class="btn primary" id="edSaveBtn" title="Kaydet (Cmd+S)">Kaydet</button>
     </div>
   </header>
@@ -283,13 +287,57 @@
   <main class="split" id="edSplit">
     <aside class="tree" id="edTree"></aside>
     <div class="resizer" id="edResizer" title="Sürükleyerek boyutlandır · çift tıkla: sıfırla"></div>
-    <section class="code-pane">
-      <div class="gutter" id="edGutter">1</div>
-      <div class="editor-stage">
-        <pre class="editor-layer highlight-layer" id="edHighlight" aria-hidden="true"><code id="edCode"></code></pre>
-        <textarea class="editor-layer input-layer" id="edArea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Düzenlemek için soldan bir dosya seçin veya '+ Yeni' ile oluşturun…"></textarea>
+    <div class="workspace-col">
+      <div class="tabbar" id="edTabbar"></div>
+      <div class="find-bar" id="findBar">
+        <input class="find-input" id="findInput" placeholder="Bul… (Enter: sonraki)" autocomplete="off" />
+        <input class="find-input" id="replaceInput" placeholder="Değiştir…" autocomplete="off" />
+        <span class="find-meta" id="findMeta">0/0</span>
+        <button class="btn" id="findPrevBtn" title="Önceki (Shift+Enter)">↑</button>
+        <button class="btn" id="findNextBtn" title="Sonraki (Enter)">↓</button>
+        <button class="btn" id="replaceOneBtn">Değiştir</button>
+        <button class="btn" id="replaceAllBtn">Tümü</button>
+        <button class="btn" id="findCloseBtn">✕</button>
       </div>
-    </section>
+      <div class="editor-main-row">
+        <section class="code-pane">
+          <div class="gutter" id="edGutter">1</div>
+          <div class="editor-stage">
+            <pre class="editor-layer highlight-layer" id="edHighlight" aria-hidden="true"><code id="edCode"></code></pre>
+            <textarea class="editor-layer input-layer" id="edArea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Düzenlemek için soldan bir dosya seç, Cmd+T ile hızlı aç veya '+ Yeni' ile oluştur…"></textarea>
+          </div>
+        </section>
+        <section class="preview-pane" id="previewPane">
+          <div class="preview-head">
+            <span id="previewTitle">Canlı Önizleme</span>
+            <div style="display:flex;gap:4px;">
+              <button class="btn" id="previewReloadBtn" style="padding:1px 7px;font-size:10px;">↻</button>
+              <button class="btn" id="previewCloseBtn" style="padding:1px 7px;font-size:10px;">✕</button>
+            </div>
+          </div>
+          <iframe class="preview-frame" id="previewFrame" sandbox="allow-scripts allow-forms allow-modals allow-same-origin"></iframe>
+        </section>
+      </div>
+      <section class="output-pane" id="outputPane">
+        <div class="output-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span id="outTitle">Çıktı</span>
+            <span class="output-status-pill" id="outPill">Hazır</span>
+            <span id="outTime"></span>
+          </div>
+          <div style="display:flex;gap:5px;">
+            <button class="btn" id="outClearBtn" style="padding:2px 8px;font-size:10px;">Temizle</button>
+            <button class="btn" id="outCloseBtn" style="padding:2px 8px;font-size:10px;">✕</button>
+          </div>
+        </div>
+        <div class="output-body" id="outputBody"></div>
+        <div class="stdin-row">
+          <span style="font-family:var(--mono);font-size:10px;color:var(--accent);">STDIN ▸</span>
+          <input class="stdin-input" id="stdinInput" placeholder="Çalışan programa girdi yazıp Enter'a bas (input / cin / Scanner)…" autocomplete="off" />
+          <button class="btn" id="stdinSendBtn" style="padding:2px 8px;font-size:10px;">Gönder</button>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer class="statusbar">
@@ -299,9 +347,15 @@
     </div>
     <div class="sb-group">
       <span id="edCursor">Sat 1, Süt 1</span>
-      <span>Tab: 2 boşluk · Cmd+S: Kaydet</span>
+      <span>Cmd+T: Hızlı Aç · Cmd+R: Çalıştır · Cmd+F: Bul · Cmd+/: Yorum · Cmd+S: Kaydet</span>
     </div>
   </footer>
+</div>
+<div class="qo-backdrop" id="qoBackdrop">
+  <div class="qo-modal">
+    <input class="qo-input" id="qoInput" placeholder="Dosya adına göre hızlı aç (Cmd+T)…" autocomplete="off" />
+    <div class="qo-list" id="qoList"></div>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -437,6 +491,9 @@
   const EXT_LANG = {
     py: "python", pyw: "python",
     js: "js", mjs: "js", cjs: "js", jsx: "js", ts: "js", tsx: "js",
+    rs: "rust",
+    cs: "csharp",
+    java: "java",
     swift: "swift",
     c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", hpp: "c", ino: "c", m: "c", mm: "c",
     html: "html", htm: "html", xml: "html", svg: "html", plist: "html",
@@ -447,9 +504,9 @@
     md: "md", markdown: "md"
   };
   const LANG_LABEL = {
-    python: "Python", js: "JS / TS", swift: "Swift", c: "C / C++",
-    html: "HTML / XML", css: "CSS", json: "JSON", sh: "Shell",
-    yaml: "YAML / TOML", md: "Markdown", plain: "Plain"
+    python: "Python", js: "JavaScript", rust: "Rust", csharp: "C#", java: "Java",
+    swift: "Swift", c: "C / C++", html: "HTML", css: "CSS", json: "JSON",
+    sh: "Shell", yaml: "YAML / TOML", md: "Markdown", plain: "Plain"
   };
 
   function detectLang(rel) {
@@ -465,6 +522,9 @@
   const KW = {
     python: /\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b/,
     js: /\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|from|function|if|import|in|instanceof|interface|let|new|null|of|return|static|super|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b/,
+    rust: /\b(?:as|async|await|break|const|continue|crate|dyn|else|enum|extern|false|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|Self|static|struct|super|trait|true|type|unsafe|use|where|while|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|String|Vec|Option|Result|Some|None|Ok|Err)\b/,
+    csharp: /\b(?:abstract|as|async|await|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|record|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|var|virtual|void|volatile|while)\b/,
+    java: /\b(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|false|final|finally|float|for|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|record|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|true|try|var|void|volatile|while)\b/,
     swift: /\b(?:actor|as|associatedtype|async|await|break|case|catch|class|continue|default|defer|deinit|do|else|enum|extension|fallthrough|false|fileprivate|for|func|guard|if|import|in|init|inout|internal|is|let|mutating|nil|open|operator|override|private|protocol|public|repeat|return|self|Self|static|struct|subscript|super|switch|throw|throws|true|try|typealias|var|weak|where|while)\b/,
     c: /\b(?:auto|bool|break|case|char|class|const|constexpr|continue|default|delete|do|double|else|enum|extern|false|float|for|goto|if|inline|int|long|namespace|new|nullptr|private|protected|public|return|short|signed|sizeof|static|struct|switch|template|this|true|typedef|typename|union|unsigned|using|virtual|void|volatile|while|uint8_t|uint16_t|uint32_t|int32_t|size_t)\b/,
     sh: /\b(?:case|do|done|elif|else|esac|export|fi|for|function|if|in|local|readonly|return|select|set|shift|source|then|unset|until|while|true|false|echo|exit|cd|mkdir|rm|cp|mv|grep|sed|awk)\b/
@@ -608,6 +668,28 @@
         kw: KW.js,
         type: "\\b[A-Z][A-Za-z0-9_]*\\b",
         fn: "\\b[a-z_$][A-Za-z0-9_$]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "rust") {
+      return highlightGeneric(code, {
+        comment: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+        decorator: "#!?\\[[^\\]]+\\]|\\b[a-z_][a-z0-9_]*!",
+        string: `"(?:\\\\.|[^"\\\\])*"`,
+        number: "\\b(?:0[xXbBoO][\\da-fA-F_]+|\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d+)?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64))?)\\b",
+        kw: KW.rust,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      });
+    }
+    if (lang === "csharp" || lang === "java") {
+      return highlightGeneric(code, {
+        comment: "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/",
+        decorator: lang === "java" ? "@[A-Za-z_][A-Za-z0-9_.]*" : "\\[[A-Za-z_][A-Za-z0-9_.,()\"\\s]*\\]",
+        string: `"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'`,
+        number: "\\b(?:0[xXbB][\\da-fA-F_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?[fFdDmMlLuU]*)\\b",
+        kw: lang === "java" ? KW.java : KW.csharp,
+        type: "\\b[A-Z][A-Za-z0-9_]*\\b",
+        fn: "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
       });
     }
     if (lang === "swift") {
@@ -802,36 +884,160 @@
     }
   }
 
-  async function openFile(rel) {
-    if (!rel) return;
-    if (edDirty && edCurrentRel && rel !== edCurrentRel) {
-      if (!confirm(`"${edCurrentRel}" kaydedilmedi. Yine de açılsın mı?`)) {
-        edFileSelect.value = edCurrentRel;
-        return;
+  // ---- Multi-tab buffer management ----
+  const edTabbar = document.getElementById("edTabbar");
+  const edRunBtn = document.getElementById("edRunBtn");
+  const edPreviewBtn = document.getElementById("edPreviewBtn");
+  const edFindBtn = document.getElementById("edFindBtn");
+  const findBar = document.getElementById("findBar");
+  const findInput = document.getElementById("findInput");
+  const replaceInput = document.getElementById("replaceInput");
+  const findMeta = document.getElementById("findMeta");
+  const previewPane = document.getElementById("previewPane");
+  const previewFrame = document.getElementById("previewFrame");
+  const previewTitle = document.getElementById("previewTitle");
+  const outputPane = document.getElementById("outputPane");
+  const outputBody = document.getElementById("outputBody");
+  const outTitle = document.getElementById("outTitle");
+  const outPill = document.getElementById("outPill");
+  const outTime = document.getElementById("outTime");
+  const stdinInput = document.getElementById("stdinInput");
+  const qoBackdrop = document.getElementById("qoBackdrop");
+  const qoInput = document.getElementById("qoInput");
+  const qoList = document.getElementById("qoList");
+
+  const openTabs = new Map(); // rel -> { rel, name, content, dirty, selStart, selEnd, scrollTop }
+
+  function saveCurrentTabSnapshot() {
+    if (!edCurrentRel || !openTabs.has(edCurrentRel)) return;
+    const t = openTabs.get(edCurrentRel);
+    t.content = edArea.value;
+    t.dirty = edDirty;
+    t.selStart = edArea.selectionStart || 0;
+    t.selEnd = edArea.selectionEnd || 0;
+    t.scrollTop = edArea.scrollTop || 0;
+  }
+
+  function renderTabs() {
+    edTabbar.innerHTML = "";
+    openTabs.forEach((t, rel) => {
+      const btn = document.createElement("div");
+      btn.className = "ed-tab" + (rel === edCurrentRel ? " active" : "") + (t.dirty ? " dirty" : "");
+      btn.title = rel;
+      btn.innerHTML = `<span class="ed-tab-dot"></span><span class="ed-tab-name">${escapeHtml(t.name)}</span><button class="ed-tab-x" title="Sekmeyi kapat (Cmd+W)">×</button>`;
+      btn.addEventListener("click", (e) => {
+        if (e.target.closest(".ed-tab-x")) {
+          closeTab(rel);
+          return;
+        }
+        openFile(rel);
+      });
+      btn.addEventListener("auxclick", (e) => {
+        if (e.button === 1) closeTab(rel);
+      });
+      edTabbar.appendChild(btn);
+    });
+  }
+
+  function closeTab(rel) {
+    const t = openTabs.get(rel);
+    if (!t) return;
+    if (t.dirty && !confirm(`"${t.name}" kaydedilmedi. Sekme kapatılsın mı?`)) return;
+    openTabs.delete(rel);
+    if (rel === edCurrentRel) {
+      const remaining = Array.from(openTabs.keys());
+      if (remaining.length) {
+        openFile(remaining[remaining.length - 1]);
+      } else {
+        edCurrentRel = "";
+        edCurrentLang = "plain";
+        langBadge.textContent = "Plain";
+        edArea.value = "";
+        setDirty(false);
+        updateGutterAndHighlight();
+        updateCursorPos();
+        renderTree();
+        document.title = "Korteks Kod";
       }
+    }
+    renderTabs();
+  }
+
+  function jumpToLine(lineNum, colNum = 1) {
+    const lines = edArea.value.split("\n");
+    const targetLine = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
+    let offset = 0;
+    for (let i = 0; i < targetLine - 1; i++) offset += lines[i].length + 1;
+    const colOff = Math.max(0, Math.min((lines[targetLine - 1] || "").length, (Number(colNum) || 1) - 1));
+    edArea.focus();
+    edArea.selectionStart = edArea.selectionEnd = offset + colOff;
+    const lineHeight = 20;
+    edArea.scrollTop = Math.max(0, (targetLine - 5) * lineHeight);
+    syncScroll();
+    updateCursorPos();
+  }
+
+  async function openFile(rel, lineNum = null, colNum = 1) {
+    if (!rel) return;
+    saveCurrentTabSnapshot();
+    if (openTabs.has(rel)) {
+      const t = openTabs.get(rel);
+      edCurrentRel = rel;
+      edCurrentLang = detectLang(rel);
+      langBadge.textContent = LANG_LABEL[edCurrentLang] || "Plain";
+      edFileSelect.value = rel;
+      expandParents(rel);
+      edArea.value = t.content;
+      setDirty(t.dirty);
+      updateGutterAndHighlight();
+      edArea.scrollTop = t.scrollTop || 0;
+      edArea.selectionStart = t.selStart || 0;
+      edArea.selectionEnd = t.selEnd || 0;
+      syncScroll();
+      updateCursorPos();
+      renderTree();
+      renderTabs();
+      document.title = `${t.name} — Korteks Kod`;
+      if (lineNum !== null) jumpToLine(lineNum, colNum);
+      return;
     }
     try {
       const res = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
       const data = await res.json();
       if (!data.ok) { edStatus.textContent = data.error || "Açılamadı."; return; }
+      openTabs.set(rel, {
+        rel,
+        name: data.name || rel.split("/").pop(),
+        content: data.content || "",
+        dirty: false,
+        selStart: 0,
+        selEnd: 0,
+        scrollTop: 0
+      });
       edCurrentRel = rel;
       edCurrentLang = detectLang(rel);
       langBadge.textContent = LANG_LABEL[edCurrentLang] || "Plain";
+      edFileSelect.value = rel;
       expandParents(rel);
       edArea.value = data.content || "";
       setDirty(false);
       updateGutterAndHighlight();
       updateCursorPos();
       renderTree();
+      renderTabs();
       edStatus.textContent = `${rel} yüklendi`;
       document.title = `${data.name} — Korteks Kod`;
+      if (lineNum !== null) jumpToLine(lineNum, colNum);
+      if (previewPane.classList.contains("open") && (edCurrentLang === "html" || edCurrentLang === "css" || edCurrentLang === "js")) {
+        refreshPreview();
+      }
     } catch {
       edStatus.textContent = "Dosya açılamadı.";
     }
   }
 
-  async function saveFile() {
-    if (!edCurrentRel) { showToast("Önce bir dosya seç veya oluştur."); return; }
+  async function saveFile(silent = false) {
+    if (!edCurrentRel) { if (!silent) showToast("Önce bir dosya seç veya oluştur."); return false; }
     try {
       const res = await fetch("/api/file/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -840,13 +1046,23 @@
       const data = await res.json();
       if (data.ok) {
         setDirty(false);
+        if (openTabs.has(edCurrentRel)) {
+          const t = openTabs.get(edCurrentRel);
+          t.content = edArea.value;
+          t.dirty = false;
+        }
+        renderTabs();
         edStatus.textContent = `Kaydedildi (${data.bytes} B)`;
-        showToast(`Kaydedildi: ${edCurrentRel.split("/").pop()}`);
+        if (!silent) showToast(`Kaydedildi: ${edCurrentRel.split("/").pop()}`);
+        if (previewPane.classList.contains("open")) refreshPreview();
+        return true;
       } else {
         edStatus.textContent = data.error || "Kaydedilemedi.";
+        return false;
       }
     } catch {
       edStatus.textContent = "Kayıt hatası.";
+      return false;
     }
   }
 
@@ -888,36 +1104,523 @@
   window.addEventListener("pointercancel", endDrag);
   edResizer.addEventListener("dblclick", () => setTreeWidth(DEFAULT_TREE_W, true));
 
-  // ---- Events ----
-  edFileSelect.addEventListener("change", () => openFile(edFileSelect.value));
-  edArea.addEventListener("input", () => {
+  // ---- TextMate Editing Helpers (Snippets, Smart Pairs, Comment, Duplicate, Move Line) ----
+  const SNIPPETS = {
+    python: {
+      main: 'def main():\n  pass\n\nif __name__ == "__main__":\n  main()',
+      def: 'def name(arg):\n  return arg',
+      for: 'for item in items:\n  print(item)',
+      if: 'if condition:\n  pass',
+      class: 'class Name:\n  def __init__(self):\n    pass',
+      print: 'print()'
+    },
+    js: {
+      fn: 'function name() {\n  \n}',
+      for: 'for (let i = 0; i < n; i++) {\n  \n}',
+      if: 'if (condition) {\n  \n}',
+      log: 'console.log();',
+      class: 'class Name {\n  constructor() {\n    \n  }\n}'
+    },
+    rust: {
+      main: 'fn main() {\n  println!("Merhaba Rust!");\n}',
+      fn: 'fn name() {\n  \n}',
+      for: 'for item in items {\n  \n}',
+      if: 'if condition {\n  \n}',
+      print: 'println!("{}", val);',
+      struct: 'struct Name {\n  field: i32,\n}'
+    },
+    c: {
+      main: '#include <iostream>\nusing namespace std;\n\nint main() {\n  cout << "Merhaba C++!" << endl;\n  return 0;\n}',
+      for: 'for (int i = 0; i < n; ++i) {\n  \n}',
+      if: 'if (condition) {\n  \n}',
+      cout: 'std::cout << "" << std::endl;',
+      class: 'class Name {\npublic:\n  Name() {}\n};'
+    },
+    csharp: {
+      main: 'using System;\n\nclass Program {\n  static void Main(string[] args) {\n    Console.WriteLine("Merhaba C#!");\n  }\n}',
+      for: 'for (int i = 0; i < n; i++) {\n  \n}',
+      if: 'if (condition) {\n  \n}',
+      cw: 'Console.WriteLine();',
+      class: 'public class Name {\n  \n}'
+    },
+    java: {
+      main: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Merhaba Java!");\n  }\n}',
+      for: 'for (int i = 0; i < n; i++) {\n  \n}',
+      if: 'if (condition) {\n  \n}',
+      sout: 'System.out.println();',
+      class: 'public class Name {\n  \n}'
+    },
+    html: {
+      "!": '<!DOCTYPE html>\n<html lang="tr">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Korteks</title>\n</head>\n<body>\n  \n</body>\n</html>',
+      div: '<div class="">\n  \n</div>',
+      link: '<link rel="stylesheet" href="style.css" />',
+      script: '<script src="app.js"><\/script>'
+    },
+    css: {
+      flex: 'display: flex;\nalign-items: center;\njustify-content: center;',
+      grid: 'display: grid;\ngrid-template-columns: repeat(auto-fit, minmax(220px, 1fr));\ngap: 16px;'
+    }
+  };
+
+  function markEdited() {
     setDirty(true);
+    if (openTabs.has(edCurrentRel)) {
+      const t = openTabs.get(edCurrentRel);
+      t.content = edArea.value;
+      t.dirty = true;
+      renderTabs();
+    }
     edStatus.textContent = edCurrentRel ? `${edCurrentRel} • kaydedilmedi` : "Düzenleniyor…";
     updateGutterAndHighlight();
     updateCursorPos();
+  }
+
+  function expandSnippetIfMatch() {
+    const s = edArea.selectionStart, end = edArea.selectionEnd;
+    if (s !== end) return false;
+    const before = edArea.value.slice(0, s);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const linePrefix = before.slice(lineStart);
+    const m = linePrefix.match(/^(\s*)([A-Za-z_!]+)$/);
+    if (!m) return false;
+    const indent = m[1], trigger = m[2];
+    const table = SNIPPETS[edCurrentLang];
+    if (!table || !table[trigger]) return false;
+    const body = table[trigger].replace(/\n/g, "\n" + indent);
+    const replaceFrom = s - trigger.length;
+    edArea.value = edArea.value.slice(0, replaceFrom) + body + edArea.value.slice(end);
+    edArea.selectionStart = edArea.selectionEnd = replaceFrom + body.length;
+    markEdited();
+    return true;
+  }
+
+  function toggleLineComment() {
+    const val = edArea.value;
+    const s = edArea.selectionStart, end = edArea.selectionEnd;
+    const lineStart = val.lastIndexOf("\n", s - 1) + 1;
+    let lineEnd = val.indexOf("\n", end);
+    if (lineEnd === -1) lineEnd = val.length;
+    const block = val.slice(lineStart, lineEnd);
+    const lines = block.split("\n");
+    const isHash = edCurrentLang === "python" || edCurrentLang === "sh" || edCurrentLang === "yaml";
+    const isHtml = edCurrentLang === "html";
+    const isCss = edCurrentLang === "css";
+    let next;
+    if (isHtml) {
+      const allWrapped = lines.every(l => /^\s*<!--.*-->\s*$/.test(l));
+      next = lines.map(l => allWrapped ? l.replace(/^(\s*)<!--\s?/, "$1").replace(/\s?-->(\s*)$/, "$1") : l.replace(/^(\s*)/, "$1<!-- ") + " -->").join("\n");
+    } else if (isCss) {
+      const allWrapped = lines.every(l => /^\s*\/\*.*\*\/\s*$/.test(l));
+      next = lines.map(l => allWrapped ? l.replace(/^(\s*)\/\*\s?/, "$1").replace(/\s?\*\/(\s*)$/, "$1") : l.replace(/^(\s*)/, "$1/* ") + " */").join("\n");
+    } else {
+      const tok = isHash ? "#" : "//";
+      const rx = new RegExp(`^(\\s*)${tok.replace("/", "\\/")}\\s?`);
+      const allCommented = lines.every(l => !l.trim() || rx.test(l));
+      next = lines.map(l => !l.trim() ? l : (allCommented ? l.replace(rx, "$1") : l.replace(/^(\s*)/, `$1${tok} `))).join("\n");
+    }
+    edArea.value = val.slice(0, lineStart) + next + val.slice(lineEnd);
+    edArea.selectionStart = lineStart;
+    edArea.selectionEnd = lineStart + next.length;
+    markEdited();
+  }
+
+  function duplicateSelectionOrLine() {
+    const val = edArea.value;
+    const s = edArea.selectionStart, end = edArea.selectionEnd;
+    if (s !== end) {
+      const sel = val.slice(s, end);
+      edArea.value = val.slice(0, end) + sel + val.slice(end);
+      edArea.selectionStart = end;
+      edArea.selectionEnd = end + sel.length;
+    } else {
+      const lineStart = val.lastIndexOf("\n", s - 1) + 1;
+      let lineEnd = val.indexOf("\n", s);
+      if (lineEnd === -1) lineEnd = val.length;
+      const line = val.slice(lineStart, lineEnd);
+      edArea.value = val.slice(0, lineEnd) + "\n" + line + val.slice(lineEnd);
+      const nextPos = lineEnd + 1 + (s - lineStart);
+      edArea.selectionStart = edArea.selectionEnd = nextPos;
+    }
+    markEdited();
+  }
+
+  function moveCurrentLine(dir) {
+    const val = edArea.value;
+    const s = edArea.selectionStart;
+    const lines = val.split("\n");
+    const idx = val.slice(0, s).split("\n").length - 1;
+    const target = idx + dir;
+    if (target < 0 || target >= lines.length) return;
+    const col = s - (val.lastIndexOf("\n", s - 1) + 1);
+    const tmp = lines[idx];
+    lines[idx] = lines[target];
+    lines[target] = tmp;
+    edArea.value = lines.join("\n");
+    let offset = 0;
+    for (let i = 0; i < target; i++) offset += lines[i].length + 1;
+    edArea.selectionStart = edArea.selectionEnd = offset + Math.min(col, lines[target].length);
+    markEdited();
+  }
+
+  // ---- Find & Replace (Cmd+F / Cmd+H) ----
+  let findMatches = [];
+  let findIdx = -1;
+
+  function recomputeFind(selectNearest = false) {
+    const q = findInput.value;
+    findMatches = [];
+    if (!q) { findMeta.textContent = "0/0"; return; }
+    const hay = edArea.value.toLowerCase();
+    const needle = q.toLowerCase();
+    let pos = 0;
+    while ((pos = hay.indexOf(needle, pos)) !== -1) {
+      findMatches.push(pos);
+      pos += Math.max(1, needle.length);
+    }
+    if (!findMatches.length) { findIdx = -1; findMeta.textContent = "0/0"; return; }
+    if (selectNearest || findIdx < 0 || findIdx >= findMatches.length) {
+      const cur = edArea.selectionStart || 0;
+      findIdx = findMatches.findIndex(p => p >= cur);
+      if (findIdx === -1) findIdx = 0;
+    }
+    highlightFindMatch();
+  }
+
+  function highlightFindMatch() {
+    if (!findMatches.length || findIdx < 0) { findMeta.textContent = "0/0"; return; }
+    const start = findMatches[findIdx];
+    const len = findInput.value.length;
+    findMeta.textContent = `${findIdx + 1}/${findMatches.length}`;
+    edArea.setSelectionRange(start, start + len);
+    const lineNum = edArea.value.slice(0, start).split("\n").length;
+    edArea.scrollTop = Math.max(0, (lineNum - 5) * 20);
+    syncScroll();
+  }
+
+  function openFindBar(focusReplace = false) {
+    findBar.classList.add("open");
+    const sel = edArea.value.slice(edArea.selectionStart, edArea.selectionEnd);
+    if (sel && !sel.includes("\n") && sel.length <= 80) findInput.value = sel;
+    recomputeFind(true);
+    (focusReplace ? replaceInput : findInput).focus();
+    (focusReplace ? replaceInput : findInput).select();
+  }
+
+  findInput.addEventListener("input", () => recomputeFind(true));
+  findInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!findMatches.length) return;
+      findIdx = (findIdx + (e.shiftKey ? -1 : 1) + findMatches.length) % findMatches.length;
+      highlightFindMatch();
+    } else if (e.key === "Escape") {
+      findBar.classList.remove("open");
+      edArea.focus();
+    }
   });
+  document.getElementById("findNextBtn").addEventListener("click", () => {
+    if (!findMatches.length) return;
+    findIdx = (findIdx + 1) % findMatches.length;
+    highlightFindMatch();
+  });
+  document.getElementById("findPrevBtn").addEventListener("click", () => {
+    if (!findMatches.length) return;
+    findIdx = (findIdx - 1 + findMatches.length) % findMatches.length;
+    highlightFindMatch();
+  });
+  document.getElementById("replaceOneBtn").addEventListener("click", () => {
+    if (!findMatches.length || findIdx < 0) return;
+    const start = findMatches[findIdx];
+    const qLen = findInput.value.length;
+    const rep = replaceInput.value;
+    edArea.value = edArea.value.slice(0, start) + rep + edArea.value.slice(start + qLen);
+    edArea.selectionStart = edArea.selectionEnd = start + rep.length;
+    markEdited();
+    recomputeFind(true);
+  });
+  document.getElementById("replaceAllBtn").addEventListener("click", () => {
+    const q = findInput.value;
+    if (!q) return;
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    const count = (edArea.value.match(rx) || []).length;
+    if (!count) return;
+    edArea.value = edArea.value.replace(rx, replaceInput.value);
+    markEdited();
+    recomputeFind(true);
+    showToast(`${count} eşleşme değiştirildi.`);
+  });
+  document.getElementById("findCloseBtn").addEventListener("click", () => {
+    findBar.classList.remove("open");
+    edArea.focus();
+  });
+  edFindBtn.addEventListener("click", () => openFindBar(false));
+
+  // ---- TextMate Quick Open Modal (Cmd+T) ----
+  let qoMatches = [];
+  let qoActive = 0;
+
+  function renderQuickOpen() {
+    const q = qoInput.value.trim().toLowerCase();
+    qoMatches = edFilesCache.filter(f => {
+      if (!q) return true;
+      const hay = f.rel.toLowerCase();
+      if (hay.includes(q)) return true;
+      let qi = 0;
+      for (let i = 0; i < hay.length && qi < q.length; i++) if (hay[i] === q[qi]) qi++;
+      return qi === q.length;
+    }).slice(0, 40);
+    qoActive = Math.min(qoActive, Math.max(0, qoMatches.length - 1));
+    qoList.innerHTML = "";
+    qoMatches.forEach((f, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "qo-item" + (idx === qoActive ? " active" : "");
+      btn.innerHTML = `<span>${escapeHtml(f.name)}</span><small>${escapeHtml(f.rel)}</small>`;
+      btn.addEventListener("click", () => { closeQuickOpen(); openFile(f.rel); });
+      qoList.appendChild(btn);
+    });
+  }
+
+  function openQuickOpen() {
+    qoBackdrop.classList.add("open");
+    qoInput.value = "";
+    qoActive = 0;
+    renderQuickOpen();
+    qoInput.focus();
+  }
+  function closeQuickOpen() {
+    qoBackdrop.classList.remove("open");
+    edArea.focus();
+  }
+  qoBackdrop.addEventListener("click", e => { if (e.target === qoBackdrop) closeQuickOpen(); });
+  qoInput.addEventListener("input", () => { qoActive = 0; renderQuickOpen(); });
+  qoInput.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); closeQuickOpen(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); qoActive = Math.min(qoMatches.length - 1, qoActive + 1); renderQuickOpen(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); qoActive = Math.max(0, qoActive - 1); renderQuickOpen(); }
+    else if (e.key === "Enter" && qoMatches[qoActive]) { e.preventDefault(); const rel = qoMatches[qoActive].rel; closeQuickOpen(); openFile(rel); }
+  });
+
+  // ---- Live HTML / CSS / JS Preview ----
+  function resolvePreviewHtmlRel() {
+    if (edCurrentLang === "html" && edCurrentRel) return edCurrentRel;
+    const idx = edFilesCache.find(f => f.rel.toLowerCase() === "index.html") || edFilesCache.find(f => f.rel.toLowerCase().endsWith(".html"));
+    return idx ? idx.rel : "";
+  }
+
+  function refreshPreview() {
+    const htmlRel = resolvePreviewHtmlRel();
+    if (!htmlRel) {
+      previewTitle.textContent = "HTML dosyası bulunamadı";
+      previewFrame.srcdoc = `<body style="font-family:sans-serif;padding:24px;color:#555;">Önizlemek için bir <b>.html</b> dosyası aç veya projede <b>index.html</b> oluştur.</body>`;
+      return;
+    }
+    previewTitle.textContent = `Önizleme · ${htmlRel}`;
+    previewFrame.removeAttribute("srcdoc");
+    previewFrame.src = `/api/preview/${htmlRel.split("/").map(encodeURIComponent).join("/")}?t=${Date.now()}`;
+  }
+
+  function togglePreview(forceOpen = null) {
+    const open = forceOpen !== null ? forceOpen : !previewPane.classList.contains("open");
+    previewPane.classList.toggle("open", open);
+    edPreviewBtn.classList.toggle("active", open);
+    if (open) refreshPreview();
+  }
+  edPreviewBtn.addEventListener("click", () => togglePreview());
+  document.getElementById("previewReloadBtn").addEventListener("click", refreshPreview);
+  document.getElementById("previewCloseBtn").addEventListener("click", () => togglePreview(false));
+
+  // ---- Multi-Language Code Runner + Stdin + Click-to-Jump Errors ----
+  let runPollTimer = 0;
+  let isCodeRunning = false;
+
+  function renderOutputWithLinks(rawText) {
+    const safe = escapeHtml(rawText || "");
+    // Match file:line(:col), Python File "...", line N, or C#/Rust (line,col)
+    const linked = safe
+      .replace(/(File &quot;([^&]+)&quot;, line (\d+))/g, (_, full, fp, ln) =>
+        `<span class="err-jump" data-file="${fp}" data-line="${ln}">${full}</span>`)
+      .replace(/([\w./\\-]+\.(?:py|rs|cpp|cc|cxx|c|h|hpp|java|cs|js|mjs|ts|html|css)):(\d+)(?::(\d+))?/g, (full, fp, ln, col) =>
+        `<span class="err-jump" data-file="${fp}" data-line="${ln}" data-col="${col || 1}">${full}</span>`)
+      .replace(/([\w./\\-]+\.cs)\((\d+),(\d+)\)/g, (full, fp, ln, col) =>
+        `<span class="err-jump" data-file="${fp}" data-line="${ln}" data-col="${col}">${full}</span>`);
+    outputBody.innerHTML = linked;
+    outputBody.scrollTop = outputBody.scrollHeight;
+  }
+
+  outputBody.addEventListener("click", e => {
+    const el = e.target.closest(".err-jump");
+    if (!el) return;
+    const rawFile = (el.dataset.file || "").replace(/\\/g, "/");
+    const ln = Number(el.dataset.line) || 1;
+    const col = Number(el.dataset.col) || 1;
+    const match = edFilesCache.find(f => f.rel === rawFile || rawFile.endsWith("/" + f.rel) || f.name === rawFile.split("/").pop());
+    if (match) openFile(match.rel, ln, col);
+    else if (edCurrentRel) jumpToLine(ln, col);
+  });
+
+  function updateRunUI(st) {
+    if (!st) return;
+    const state = st.state || "idle";
+    isCodeRunning = state === "running";
+    edRunBtn.textContent = isCodeRunning ? "■ Durdur" : "▶ Çalıştır";
+    edRunBtn.classList.toggle("stop", isCodeRunning);
+    outTitle.textContent = st.command || "Çıktı";
+    outPill.className = "output-status-pill " + (state === "running" ? "running" : (state === "done" ? "ok" : (state === "error" ? "err" : "")));
+    outPill.textContent = state === "running" ? "Çalışıyor…" : (state === "done" ? "OK (0)" : (state === "error" ? `Hata (${st.exitCode ?? 1})` : (state === "stopped" ? "Durduruldu" : "Hazır")));
+    outTime.textContent = st.durationMs ? `${st.durationMs} ms` : "";
+    renderOutputWithLinks(st.output || "");
+    if (!isCodeRunning && runPollTimer) {
+      clearInterval(runPollTimer);
+      runPollTimer = 0;
+    }
+  }
+
+  async function pollRunStatus() {
+    try {
+      const res = await fetch("/api/code/status");
+      updateRunUI(await res.json());
+    } catch {}
+  }
+
+  async function runActiveFile() {
+    if (isCodeRunning) {
+      const res = await fetch("/api/code/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await res.json();
+      if (data.status) updateRunUI(data.status);
+      return;
+    }
+    if (!edCurrentRel) { showToast("Çalıştırmak için önce bir dosya aç."); return; }
+    if (edDirty) await saveFile(true);
+    if (edCurrentLang === "html" || edCurrentLang === "css") {
+      togglePreview(true);
+      showToast("Canlı önizleme güncellendi.");
+      return;
+    }
+    outputPane.classList.add("open");
+    outputBody.textContent = "Başlatılıyor…";
+    try {
+      const res = await fetch("/api/code/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rel: edCurrentRel, stdin: "" })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        outPill.className = "output-status-pill err";
+        outPill.textContent = "Hata";
+        renderOutputWithLinks(data.message || data.error || "Çalıştırılamadı.");
+        showToast(data.message || "Çalıştırılamadı.");
+        return;
+      }
+      if (data.status) updateRunUI(data.status);
+      if (runPollTimer) clearInterval(runPollTimer);
+      runPollTimer = setInterval(pollRunStatus, 180);
+    } catch {
+      showToast("Çalıştırma sunucusuna bağlanılamadı.");
+    }
+  }
+
+  async function sendStdinLine() {
+    const txt = stdinInput.value;
+    if (!isCodeRunning) { showToast("Şu an çalışan bir program yok."); return; }
+    stdinInput.value = "";
+    try {
+      await fetch("/api/code/stdin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: txt })
+      });
+      pollRunStatus();
+    } catch {}
+  }
+
+  edRunBtn.addEventListener("click", runActiveFile);
+  document.getElementById("outClearBtn").addEventListener("click", () => { outputBody.textContent = ""; });
+  document.getElementById("outCloseBtn").addEventListener("click", () => outputPane.classList.remove("open"));
+  document.getElementById("stdinSendBtn").addEventListener("click", sendStdinLine);
+  stdinInput.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendStdinLine(); } });
+
+  // ---- Events & TextMate Keyboard Engine ----
+  const AUTO_PAIRS = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`" };
+
+  edFileSelect.addEventListener("change", () => openFile(edFileSelect.value));
+  edArea.addEventListener("input", markEdited);
   edArea.addEventListener("scroll", syncScroll);
   edArea.addEventListener("click", updateCursorPos);
   edArea.addEventListener("keyup", updateCursorPos);
   edArea.addEventListener("keydown", e => {
+    const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Tab") {
       e.preventDefault();
+      if (!e.shiftKey && expandSnippetIfMatch()) return;
       const s = edArea.selectionStart, end = edArea.selectionEnd;
+      if (e.shiftKey) {
+        const lineStart = edArea.value.lastIndexOf("\n", s - 1) + 1;
+        if (edArea.value.slice(lineStart, lineStart + 2) === "  ") {
+          edArea.value = edArea.value.slice(0, lineStart) + edArea.value.slice(lineStart + 2);
+          edArea.selectionStart = Math.max(lineStart, s - 2);
+          edArea.selectionEnd = Math.max(lineStart, end - 2);
+          markEdited();
+        }
+        return;
+      }
       edArea.value = edArea.value.slice(0, s) + "  " + edArea.value.slice(end);
       edArea.selectionStart = edArea.selectionEnd = s + 2;
-      setDirty(true);
-      updateGutterAndHighlight();
-      updateCursorPos();
-    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      markEdited();
+    } else if (e.key === "Enter") {
+      const s = edArea.selectionStart, end = edArea.selectionEnd;
+      const lineStart = edArea.value.lastIndexOf("\n", s - 1) + 1;
+      const line = edArea.value.slice(lineStart, s);
+      const indent = (line.match(/^\s*/) || [""])[0];
+      const extra = /[\{\(\[:]\s*$/.test(line) ? "  " : "";
+      if (indent || extra) {
+        e.preventDefault();
+        const insert = "\n" + indent + extra;
+        edArea.value = edArea.value.slice(0, s) + insert + edArea.value.slice(end);
+        edArea.selectionStart = edArea.selectionEnd = s + insert.length;
+        markEdited();
+      }
+    } else if (!mod && !e.altKey && AUTO_PAIRS[e.key]) {
+      const s = edArea.selectionStart, end = edArea.selectionEnd;
+      const close = AUTO_PAIRS[e.key];
+      const nextCh = edArea.value[s];
+      if (s === end && e.key === close && nextCh === close) {
+        e.preventDefault();
+        edArea.selectionStart = edArea.selectionEnd = s + 1;
+        return;
+      }
       e.preventDefault();
-      saveFile();
+      const selected = edArea.value.slice(s, end);
+      edArea.value = edArea.value.slice(0, s) + e.key + selected + close + edArea.value.slice(end);
+      edArea.selectionStart = s + 1;
+      edArea.selectionEnd = end + 1;
+      markEdited();
+    } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      moveCurrentLine(e.key === "ArrowUp" ? -1 : 1);
+    } else if (mod && e.key === "/") {
+      e.preventDefault();
+      toggleLineComment();
+    } else if (mod && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      duplicateSelectionOrLine();
     }
   });
+
   window.addEventListener("keydown", e => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    const mod = e.metaKey || e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === "s") { e.preventDefault(); saveFile(); }
+    else if (mod && k === "r") { e.preventDefault(); runActiveFile(); }
+    else if (mod && k === "t") { e.preventDefault(); openQuickOpen(); }
+    else if (mod && k === "f") { e.preventDefault(); openFindBar(false); }
+    else if (mod && k === "h") { e.preventDefault(); openFindBar(true); }
+    else if (mod && k === "l") {
       e.preventDefault();
-      saveFile();
+      const ln = prompt("Gitmek istediğin satır numarası:");
+      if (ln) jumpToLine(parseInt(ln, 10));
     }
+    else if (mod && k === "w" && edCurrentRel) { e.preventDefault(); closeTab(edCurrentRel); }
   });
 
   document.getElementById("edSaveBtn").addEventListener("click", saveFile);

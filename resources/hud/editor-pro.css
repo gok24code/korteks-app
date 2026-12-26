@@ -1,0 +1,341 @@
+/* ==========================================================================
+   Korteks Code Pro — TextMate Tabs, Quick Open, Find/Replace, Run & Preview
+   ========================================================================== */
+
+.btn.run-btn {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #34d399;
+  font-weight: 600;
+}
+.btn.run-btn:hover {
+  background: rgba(52, 211, 153, 0.28);
+}
+.btn.run-btn.stop {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.50);
+  color: #f87171;
+}
+.btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+/* Main right workspace column (Tabs + Find + Editor + Output/Preview) */
+.workspace-col {
+  flex: 1;
+  min-width: 220px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* TextMate-style multi-file tab strip */
+.tabbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  max-height: 30px;
+  padding: 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: color-mix(in srgb, var(--surface) 78%, var(--bg));
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.tabbar:empty {
+  display: none;
+}
+.ed-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px 7px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 190px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.ed-tab:hover {
+  color: var(--ink);
+  background: rgba(128, 128, 128, 0.10);
+}
+.ed-tab.active {
+  color: var(--ink);
+  background: var(--editor-bg);
+  border-color: var(--border-soft);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.ed-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: none;
+  flex-shrink: 0;
+}
+.ed-tab.dirty .ed-tab-dot {
+  display: inline-block;
+}
+.ed-tab-x {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ed-tab-x:hover {
+  color: var(--ink);
+  background: rgba(128, 128, 128, 0.20);
+}
+
+/* Inline Find & Replace bar (Cmd+F / Cmd+H) */
+.find-bar {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--surface-strong);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.find-bar.open {
+  display: flex;
+}
+.find-input {
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  width: 170px;
+  outline: none;
+}
+.find-input:focus {
+  border-color: var(--accent);
+}
+.find-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  min-width: 48px;
+}
+
+/* Editor + optional live HTML preview horizontal container */
+.editor-main-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.preview-pane {
+  width: 44%;
+  min-width: 240px;
+  display: none;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: #ffffff;
+}
+.preview-pane.open {
+  display: flex;
+}
+.preview-head {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  background: var(--surface-strong);
+  border-bottom: 1px solid var(--border-soft);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.preview-frame {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #ffffff;
+}
+
+/* Bottom Run Output & Interactive Stdin Drawer */
+.output-pane {
+  height: 210px;
+  min-height: 110px;
+  max-height: 55%;
+  display: none;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-strong) 92%, var(--bg));
+  flex-shrink: 0;
+}
+.output-pane.open {
+  display: flex;
+}
+.output-head {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-soft);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.output-status-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(128, 128, 128, 0.16);
+  color: var(--ink);
+}
+.output-status-pill.running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.output-status-pill.ok {
+  background: rgba(52, 211, 153, 0.18);
+  color: #34d399;
+}
+.output-status-pill.err {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+.output-body {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.err-jump {
+  color: #ff9f43;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.err-jump:hover {
+  color: var(--accent);
+}
+.stdin-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--border-soft);
+  background: rgba(0, 0, 0, 0.16);
+  flex-shrink: 0;
+}
+.stdin-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+/* TextMate Quick Open Modal (Cmd+T) */
+.qo-backdrop {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 72px;
+  background: rgba(2, 6, 14, 0.56);
+  backdrop-filter: blur(8px);
+  z-index: 60;
+}
+.qo-backdrop.open {
+  display: flex;
+}
+.qo-modal {
+  width: min(520px, calc(100% - 32px));
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.qo-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  outline: none;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 12px 14px;
+}
+.qo-list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.qo-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.qo-item:hover,
+.qo-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.qo-item small {
+  color: var(--dim);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

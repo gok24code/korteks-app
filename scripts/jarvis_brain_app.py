@@ -1575,6 +1575,326 @@ class AgentRunner:
 RUNNER = AgentRunner()
 
 
+def _extended_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    home = Path.home()
+    extra = [
+        str(home / ".cargo" / "bin"),
+        "/usr/local/share/dotnet",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+    nvm_dir = home / ".nvm" / "versions" / "node"
+    if nvm_dir.is_dir():
+        try:
+            vers = sorted((p / "bin" for p in nvm_dir.iterdir() if (p / "bin").is_dir()), reverse=True)
+            extra.extend(str(v) for v in vers[:3])
+        except OSError:
+            pass
+    cur_path = env.get("PATH", "")
+    parts = [p for p in extra if Path(p).is_dir()] + ([cur_path] if cur_path else [])
+    env["PATH"] = ":".join(parts)
+    return env
+
+
+def _find_bin(name: str, env: Dict[str, str]) -> str | None:
+    import shutil
+    return shutil.which(name, path=env.get("PATH", ""))
+
+
+def _find_upwards(start_dir: Path, stop_dir: Path, predicate) -> Path | None:
+    cur = start_dir.resolve()
+    stop = stop_dir.resolve()
+    while True:
+        found = predicate(cur)
+        if found is not None:
+            return found
+        if cur == stop or cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+class CodeRunner:
+    """Safe, interactive multi-language code runner for Korteks Code Editor."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._tmp_dir: str = ""
+        self.state: str = "idle"  # idle | running | done | error | stopped
+        self.lang: str = ""
+        self.file_rel: str = ""
+        self.command_label: str = ""
+        self.exit_code: int | None = None
+        self.duration_ms: int = 0
+        self.output: List[str] = []
+        self._started_at: float = 0.0
+        self._run_seq: int = 0
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "runId": self._run_seq,
+                "state": self.state,
+                "lang": self.lang,
+                "file": self.file_rel,
+                "command": self.command_label,
+                "exitCode": self.exit_code,
+                "durationMs": self.duration_ms,
+                "output": "".join(self.output[-800:]),
+            }
+
+    def _append(self, chunk: str) -> None:
+        if not chunk:
+            return
+        with self._lock:
+            self.output.append(chunk)
+            if len(self.output) > 1200:
+                self.output = self.output[-900:]
+
+    def _cleanup_tmp(self) -> None:
+        import shutil
+        tmp = ""
+        with self._lock:
+            tmp = self._tmp_dir
+            self._tmp_dir = ""
+        if tmp and Path(tmp).exists():
+            try:
+                shutil.rmtree(tmp, ignore_errors=True)
+            except OSError:
+                pass
+
+    def stop(self) -> Tuple[bool, str]:
+        proc = None
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return False, "Çalışan kod yok."
+            self.state = "stopped"
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except Exception:
+            pass
+        self._append("\n[Korteks] Çalıştırma durduruldu.\n")
+        self._cleanup_tmp()
+        return True, "Durduruldu"
+
+    def send_stdin(self, text: str) -> Tuple[bool, str]:
+        with self._lock:
+            proc = self._proc
+            running = self.state == "running" and proc is not None and proc.poll() is None and proc.stdin is not None
+        if not running or proc is None or proc.stdin is None:
+            return False, "Çalışan bir program yok."
+        try:
+            line = text if text.endswith("\n") else (text + "\n")
+            proc.stdin.write(line)
+            proc.stdin.flush()
+            self._append(f"> {line}")
+            return True, "Gönderildi"
+        except Exception as exc:
+            return False, str(exc)
+
+    def start(self, root: Path, rel: str, stdin_text: str = "") -> Tuple[bool, str, int]:
+        import tempfile
+        target = _resolve_rel_file(root, rel)
+        if target is None or not target.exists() or not target.is_file():
+            return False, "Dosya bulunamadı.", 404
+
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return False, "Önce çalışan kodu durdur.", 409
+
+        env = _extended_env()
+        ext = target.suffix.lower()
+        tmp_dir = ""
+        compile_cmd: List[str] | None = None
+        run_cmd: List[str] | None = None
+        cwd = target.parent
+        lang_label = ext.lstrip(".").upper() or "CODE"
+
+        if ext == ".py":
+            lang_label = "Python"
+            py = _find_bin("python3", env) or sys.executable
+            run_cmd = [py, "-u", str(target)]
+        elif ext in (".js", ".mjs", ".cjs"):
+            lang_label = "JavaScript"
+            node = _find_bin("node", env)
+            if not node:
+                return False, "Node.js (node) bulunamadı.", 400
+            run_cmd = [node, str(target)]
+        elif ext in (".cpp", ".cc", ".cxx", ".c++", ".c"):
+            is_c = ext == ".c"
+            lang_label = "C" if is_c else "C++"
+            comp = _find_bin("clang" if is_c else "clang++", env) or _find_bin("gcc" if is_c else "g++", env)
+            if not comp:
+                return False, f"{lang_label} derleyicisi (clang/clang++) bulunamadı.", 400
+            tmp_dir = tempfile.mkdtemp(prefix="korteks_cpp_")
+            out_bin = str(Path(tmp_dir) / "app")
+            compile_cmd = [comp, "-O0", "-g"] + ([] if is_c else ["-std=c++20"]) + [str(target), "-o", out_bin]
+            run_cmd = [out_bin]
+        elif ext == ".java":
+            lang_label = "Java"
+            javac = _find_bin("javac", env)
+            java = _find_bin("java", env)
+            if not javac or not java:
+                return False, "JDK (javac / java) bulunamadı.", 400
+            tmp_dir = tempfile.mkdtemp(prefix="korteks_java_")
+            src_txt = target.read_text(encoding="utf-8", errors="replace")
+            pkg_m = re.search(r"^\s*package\s+([\w.]+)\s*;", src_txt, re.M)
+            cls_m = re.search(r"\bpublic\s+class\s+([A-Za-z_]\w*)", src_txt) or re.search(r"\bclass\s+([A-Za-z_]\w*)", src_txt)
+            cls_name = cls_m.group(1) if cls_m else target.stem
+            fqcn = f"{pkg_m.group(1)}.{cls_name}" if pkg_m else cls_name
+            compile_cmd = [javac, "-d", tmp_dir, str(target)]
+            run_cmd = [java, "-cp", tmp_dir, fqcn]
+        elif ext == ".rs":
+            lang_label = "Rust"
+            cargo_toml = _find_upwards(target.parent, root, lambda d: (d / "Cargo.toml") if (d / "Cargo.toml").is_file() else None)
+            if cargo_toml is not None:
+                cargo = _find_bin("cargo", env)
+                if not cargo:
+                    return False, "Rust (cargo) bulunamadı. Kurulum: https://rustup.rs", 400
+                cwd = cargo_toml.parent
+                run_cmd = [cargo, "run", "--color=never"]
+            else:
+                rustc = _find_bin("rustc", env)
+                if not rustc:
+                    return False, "Rust (rustc) bulunamadı. Kurulum: https://rustup.rs", 400
+                tmp_dir = tempfile.mkdtemp(prefix="korteks_rs_")
+                out_bin = str(Path(tmp_dir) / "app")
+                compile_cmd = [rustc, str(target), "-o", out_bin]
+                run_cmd = [out_bin]
+        elif ext == ".cs":
+            lang_label = "C#"
+            dotnet = _find_bin("dotnet", env)
+            if not dotnet:
+                return False, ".NET SDK (dotnet) bulunamadı. Kurulum: https://dotnet.microsoft.com", 400
+            csproj = _find_upwards(target.parent, root, lambda d: next(d.glob("*.csproj"), None))
+            if csproj is not None:
+                cwd = csproj.parent
+                run_cmd = [dotnet, "run", "--project", str(csproj)]
+            else:
+                tmp_dir = tempfile.mkdtemp(prefix="korteks_cs_")
+                tmp_p = Path(tmp_dir)
+                (tmp_p / "Program.cs").write_text(target.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+                (tmp_p / "App.csproj").write_text(
+                    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
+                    '<TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+                    '<Nullable>enable</Nullable></PropertyGroup></Project>',
+                    encoding="utf-8",
+                )
+                cwd = tmp_p
+                run_cmd = [dotnet, "run", "--project", str(tmp_p / "App.csproj")]
+        else:
+            return False, f"'{ext or 'dosya'}' doğrudan çalıştırılamaz. (HTML/CSS için Önizleme kullan.)", 400
+
+        with self._lock:
+            self._run_seq += 1
+            run_id = self._run_seq
+            self._tmp_dir = tmp_dir
+            self.state = "running"
+            self.lang = lang_label
+            self.file_rel = rel
+            self.command_label = f"{lang_label} · {target.name}"
+            self.exit_code = None
+            self.duration_ms = 0
+            self.output = []
+            self._started_at = time.time()
+
+        threading.Thread(
+            target=self._run_worker,
+            args=(run_id, compile_cmd, run_cmd, cwd, env, stdin_text),
+            daemon=True,
+        ).start()
+        return True, "Başlatıldı", 200
+
+    def _run_worker(
+        self,
+        run_id: int,
+        compile_cmd: List[str] | None,
+        run_cmd: List[str],
+        cwd: Path,
+        env: Dict[str, str],
+        stdin_text: str,
+    ) -> None:
+        try:
+            if compile_cmd:
+                self._append(f"$ {' '.join(Path(compile_cmd[0]).name if i == 0 else a for i, a in enumerate(compile_cmd))}\n")
+                cproc = subprocess.run(
+                    compile_cmd,
+                    cwd=str(cwd),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
+                if cproc.stdout:
+                    self._append(cproc.stdout)
+                if cproc.stderr:
+                    self._append(cproc.stderr)
+                if cproc.returncode != 0:
+                    with self._lock:
+                        if self._run_seq == run_id:
+                            self.exit_code = cproc.returncode
+                            self.duration_ms = int((time.time() - self._started_at) * 1000)
+                            self.state = "error"
+                    return
+
+            proc = subprocess.Popen(
+                run_cmd,
+                cwd=str(cwd),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            with self._lock:
+                self._proc = proc
+            if stdin_text and proc.stdin is not None:
+                try:
+                    proc.stdin.write(stdin_text if stdin_text.endswith("\n") else (stdin_text + "\n"))
+                    proc.stdin.flush()
+                except Exception:
+                    pass
+            if proc.stdout is not None:
+                for line in iter(proc.stdout.readline, ""):
+                    self._append(line)
+            rc = proc.wait()
+            with self._lock:
+                if self._run_seq == run_id:
+                    self._proc = None
+                    self.exit_code = rc
+                    self.duration_ms = int((time.time() - self._started_at) * 1000)
+                    if self.state == "running":
+                        self.state = "done" if rc == 0 else "error"
+        except subprocess.TimeoutExpired:
+            self._append("\n[Korteks] Derleme zaman aşımına uğradı (45 sn).\n")
+            with self._lock:
+                if self._run_seq == run_id:
+                    self.exit_code = 124
+                    self.state = "error"
+        except Exception as exc:
+            self._append(f"\n[Korteks hata] {exc}\n")
+            with self._lock:
+                if self._run_seq == run_id:
+                    self.exit_code = 1
+                    self.state = "error"
+        finally:
+            with self._lock:
+                if self._run_seq == run_id:
+                    self._proc = None
+                    self.duration_ms = int((time.time() - self._started_at) * 1000)
+            self._cleanup_tmp()
+
+
+CODE_RUNNER = CodeRunner()
+
+
 def _get_hub() -> BrainHub:
     global HUB
     if HUB is None:
@@ -1610,6 +1930,35 @@ class BrainHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
             self._send_json(200, {"ok": True, "service": "jarvis-brain"})
+            return
+        if path == "/api/code/status":
+            self._send_json(200, CODE_RUNNER.status())
+            return
+        if path.startswith("/api/preview/"):
+            from urllib.parse import unquote
+            root = _safe_project_root()
+            if root is None:
+                self._send_json(400, {"error": "Aktif proje yok."})
+                return
+            rel = unquote(path[len("/api/preview/"):]).lstrip("/")
+            target = _resolve_rel_file(root, rel)
+            if target is None or not target.exists() or not target.is_file():
+                self._send_json(404, {"error": "Dosya bulunamadı."})
+                return
+            try:
+                body = target.read_bytes()
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+                return
+            ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+                ctype = f"{ctype}; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/agent-status":
             self._send_json(200, RUNNER.status())
@@ -1990,6 +2339,27 @@ class BrainHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "rel": rel, "bytes": len(content.encode("utf-8"))})
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/code/run":
+            root = _safe_project_root()
+            if root is None:
+                self._send_json(400, {"ok": False, "error": "Önce bir klasör seç."})
+                return
+            rel = str(body.get("rel") or "")
+            stdin_text = str(body.get("stdin") or "")
+            ok, msg, code = CODE_RUNNER.start(root, rel, stdin_text)
+            self._send_json(code, {"ok": ok, "message": msg, "status": CODE_RUNNER.status()})
+            return
+
+        if path == "/api/code/stdin":
+            ok, msg = CODE_RUNNER.send_stdin(str(body.get("text") or ""))
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "status": CODE_RUNNER.status()})
+            return
+
+        if path == "/api/code/stop":
+            ok, msg = CODE_RUNNER.stop()
+            self._send_json(200, {"ok": ok, "message": msg, "status": CODE_RUNNER.status()})
             return
 
         if path == "/api/command":
