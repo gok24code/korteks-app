@@ -43,6 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         setupMenu()
         setupWindow()
         let overlay = LiveOverlayController(mainWindow: window, messageHandler: self)
+        overlay.ensureBackend = { [weak self] done in
+            self?.ensureBackendAlive(then: done)
+        }
+        overlay.onExitLive = { [weak self] in
+            self?.shutdownLiveBackend()
+        }
         liveOverlay = overlay
         pilotBridge = MacPilotBridge(overlay: overlay)
         ensureBackendAndLoad()
@@ -787,11 +793,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         handTracker.start()
     }
 
-    private func ensureBackendAndLoad(attempt: Int = 0) {
+    private func shutdownLiveBackend() {
+        stopSpeaking()
+        if isListening { stopListening(emitDone: true) }
+        pilotBridge?.stop()
+        if let url = URL(string: "http://127.0.0.1:8765/api/pilot/shutdown") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data("{}".utf8)
+            URLSession.shared.dataTask(with: req).resume()
+        }
+    }
+
+    private func ensureBackendAlive(attempt: Int = 0, then done: @escaping () -> Void) {
         checkHealth { [weak self] ok in
             guard let self = self else { return }
             if ok {
                 self.pilotBridge?.start()
+                done()
+                return
+            }
+            if attempt == 0 {
+                self.startBackendIfNeeded()
+            }
+            if attempt < 25 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                    self.ensureBackendAlive(attempt: attempt + 1, then: done)
+                }
+            } else {
+                done()
+            }
+        }
+    }
+
+    private func ensureBackendAndLoad(attempt: Int = 0) {
+        checkHealth { [weak self] ok in
+            guard let self = self else { return }
+            if ok {
                 var req = URLRequest(url: self.baseURL)
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 self.webView.load(req)

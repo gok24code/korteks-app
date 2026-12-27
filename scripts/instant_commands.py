@@ -198,7 +198,15 @@ def try_instant_command(
         )
         return {"handled": True, "action": "media_pause", "reply": "Müzik duraklatıldı."}
 
-    if re.search(r"^(müziği oynat|müziği başlat|müziği devam ettir|play music|resume music)$", text):
+    if re.search(r"apple\s*m(?:u|ü)zi[ck].*(?:başlat|baslat|oynat|çal|cal|aç|ac)", text):
+        _osascript('tell application "Music" to activate\ntell application "Music" to play')
+        return {"handled": True, "action": "apple_music_play", "reply": "Apple Music başlatıldı."}
+
+    if re.search(r"spotify.*(?:başlat|baslat|oynat|çal|cal)", text):
+        _osascript('tell application "Spotify" to activate\ntell application "Spotify" to play')
+        return {"handled": True, "action": "spotify_play", "reply": "Spotify başlatıldı."}
+
+    if re.search(r"^(müziği oynat|müziği başlat|müziği devam ettir|müzik başlat|müzik çal|play music|resume music)$", text):
         _osascript(
             'if application "Spotify" is running then tell application "Spotify" to play\n'
             'if application "Music" is running then tell application "Music" to play'

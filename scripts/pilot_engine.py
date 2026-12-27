@@ -496,6 +496,15 @@ class PilotEngine:
             self._activity.record("pilot", "Pilot durduruldu", reason, source="pilot", status="warn")
             self._emit_state()
 
+    def shutdown_live(self) -> None:
+        """Fully tears down Live/Pilot background workers when Live Mode closes."""
+        self.state["enabled"] = False
+        self.state["lastActive"] = 0.0
+        self.stop("Live Mod kapatıldı")
+        self._warm.close()
+        self.state["status"] = "idle"
+        self._emit_state()
+
     def resolve_approval(self, approval_id: str, allow: bool) -> bool:
         with self._approval_lock:
             if not self._pending_approval or self._pending_approval.get("id") != approval_id:
@@ -750,6 +759,7 @@ class PilotEngine:
             )
 
             history: List[str] = []
+            opened_apps: set[str] = set()
             final_summary = "Pilot tamamlandı."
             success = True
             fast_model = _pick_fast_model(model)
@@ -815,6 +825,12 @@ class PilotEngine:
                             continue
 
                         if opened_new_window or finished_goal:
+                            # If the model already emitted `done` right after `open`, honor it so simple app-open goals finish in 1 round!
+                            if opened_new_window and not finished_goal:
+                                p_tail = parse_pilot_line(raw_line)
+                                if p_tail and p_tail[0] == "done":
+                                    final_summary = str(p_tail[1].get("text") or "Açıldı.")
+                                    finished_goal = True
                             continue
 
                         parsed = parse_pilot_line(raw_line)
@@ -904,7 +920,13 @@ class PilotEngine:
                                 "takvim": "Calendar",
                                 "mesajlar": "Messages",
                             }
-                            args["text"] = alias_map.get(raw_app.lower(), raw_app)
+                            resolved_app = alias_map.get(raw_app.lower(), raw_app)
+                            args["text"] = resolved_app
+                            if resolved_app.lower() in opened_apps:
+                                final_summary = f"{resolved_app} zaten açıldı."
+                                finished_goal = True
+                                continue
+                            opened_apps.add(resolved_app.lower())
 
                         if verb == "wait":
                             time.sleep(float(args.get("ms", 500)) / 1000.0)

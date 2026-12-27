@@ -46,10 +46,15 @@ final class MacPilotBridge: NSObject, URLSessionDataDelegate {
 
     func stop() {
         started = false
+        pilotActive = false
+        lastProgrammaticPoint = nil
         dataTask?.cancel()
+        dataTask = nil
         session?.invalidateAndCancel()
-        if let m = escMonitor { NSEvent.removeMonitor(m) }
-        if let m = mouseMonitor { NSEvent.removeMonitor(m) }
+        session = nil
+        sseBuffer = ""
+        if let m = escMonitor { NSEvent.removeMonitor(m); escMonitor = nil }
+        if let m = mouseMonitor { NSEvent.removeMonitor(m); mouseMonitor = nil }
     }
 
     private func installKillSwitchMonitors() {

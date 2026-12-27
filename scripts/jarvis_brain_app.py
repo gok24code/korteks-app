@@ -2369,14 +2369,23 @@ PILOT_ENGINE = PilotEngine(
 )
 
 _SCREEN_VISION_RE = re.compile(
-    r"(?i)(ekranımda\s+ne\s+var|ekranimda\s+ne\s+var|ekrana\s+bak|ekranı\s+gör|ekrani\s+gor|"
+    r"(?i)(ekranımda\s+ne\s+var|ekranimda\s+ne\s+var|ekranda\s+ne\s+(?:var|görüyorsun|goruyorsun)|ekrana\s+bak|ekranı\s+gör|ekrani\s+gor|"
     r"ekrandaki|ekranımda|ekranimda|bu\s+hatayı\s+açıkla|bu\s+hatayi\s+acikla|"
     r"what'?s\s+on\s+my\s+screen|look\s+at\s+my\s+screen|see\s+my\s+screen)"
 )
 
 
+_AUTO_PILOT_RE = re.compile(
+    r"(?i)("
+    r"\b(?:tıkla|tikla|bas|kaydır|kaydir|yazdır|seç|sec|hesapla|kopyala|yapıştır|yapistir|indir|kaydet)\w*\b|"
+    r"(?:youtube|safari|chrome|apple\s*music|spotify|finder|notlar|notes|takvim|mail|mesajlar|whatsapp|telegram|terminal|hesap\s*makinesi|ayarlar|masaüstü|masaustu|tarayıcı|tarayici)\w*\s+.+|"
+    r"(?:video|şarkı|sarki|müzik|muzik|film|sayfa|site|sekme|pencere|uygulama|dosya|klasör|klasor|not|mesaj)\w*\s+(?:başlat|baslat|oynat|çal|cal|aç|ac|kapat|durdur|duraklat|küçült|kucult|büyüt|buyut|gizle|sil|yaz|ara|geç|gec|değiştir|degistir|gönder|gonder)"
+    r")"
+)
+
+
 def _detect_pilot_intent(prompt: str, pilot_enabled: bool) -> Tuple[bool, str]:
-    """Detects explicit 'pilot mode' trigger or routes when Pilot mode is toggled on."""
+    """Detects explicit 'pilot mode' trigger, active Pilot toggle, or natural desktop-action requests."""
     raw = (prompt or "").strip()
     low = raw.lower()
     m = re.match(
@@ -2387,6 +2396,9 @@ def _detect_pilot_intent(prompt: str, pilot_enabled: bool) -> Tuple[bool, str]:
         goal = raw[len(raw) - len(m.group(1)) :].strip() if m.group(1) else ""
         return True, goal
     if pilot_enabled:
+        return True, raw
+    # Smart Auto-Pilot: even when Pilot button is OFF, natural screen/app actions execute automatically!
+    if _AUTO_PILOT_RE.search(raw):
         return True, raw
     return False, raw
 
@@ -3032,6 +3044,11 @@ class BrainHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "pilot": PILOT_ENGINE.get_status()})
             return
 
+        if path == "/api/pilot/shutdown":
+            PILOT_ENGINE.shutdown_live()
+            self._send_json(200, {"ok": True})
+            return
+
         if path == "/api/pilot/approve":
             app_id = str(body.get("id") or "")
             allow = bool(body.get("allow"))
@@ -3114,8 +3131,8 @@ class BrainHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            # 1.75) Screen Vision ("Ekranımda ne var? / Ekrana bak / Bu hatayı açıkla")
-            if _SCREEN_VISION_RE.search(prompt) and not bool(body.get("pilot") or PILOT_ENGINE.state["enabled"]):
+            # 1.75) Screen Vision ("Ekranımda ne var? / Ekranda ne görüyorsun? / Bu hatayı açıkla") — works even when Pilot is ON
+            if _SCREEN_VISION_RE.search(prompt):
                 st_settings = (_load_state().get("settings") or {})
                 model_id = str(st_settings.get("model") or "")
                 vres = PILOT_ENGINE.analyze_screen(prompt, model=model_id)

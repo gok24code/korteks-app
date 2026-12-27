@@ -107,6 +107,8 @@ final class LiveOverlayController {
     private let liveURL = URL(string: "http://127.0.0.1:8765/live")!
     private weak var mainWindow: NSWindow?
     private weak var messageHandler: WKScriptMessageHandler?
+    var ensureBackend: ((@escaping () -> Void) -> Void)?
+    var onExitLive: (() -> Void)?
 
     private(set) var isLiveMode = false
     private var livePanel: LiveCapsulePanel?
@@ -200,22 +202,30 @@ final class LiveOverlayController {
             }
             return
         }
-        ensureLivePanel()
-        isLiveMode = true
-        mainWindow?.orderOut(nil)
-        if let panel = livePanel {
-            panel.orderFrontRegardless()
-            if let wv = liveWebView {
-                var req = URLRequest(url: liveURL)
-                req.cachePolicy = .reloadIgnoringLocalCacheData
-                if wv.url == nil {
-                    wv.load(req)
-                } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        wv.evaluateJavaScript("window.__jarvisLiveEntered && window.__jarvisLiveEntered();", completionHandler: nil)
+        let openPanel = { [weak self] in
+            guard let self = self else { return }
+            self.ensureLivePanel()
+            self.isLiveMode = true
+            self.mainWindow?.orderOut(nil)
+            if let panel = self.livePanel {
+                panel.orderFrontRegardless()
+                if let wv = self.liveWebView {
+                    var req = URLRequest(url: self.liveURL)
+                    req.cachePolicy = .reloadIgnoringLocalCacheData
+                    if wv.url == nil {
+                        wv.load(req)
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            wv.evaluateJavaScript("window.__jarvisLiveEntered && window.__jarvisLiveEntered();", completionHandler: nil)
+                        }
                     }
                 }
             }
+        }
+        if let ensure = ensureBackend {
+            ensure(openPanel)
+        } else {
+            openPanel()
         }
     }
 
@@ -223,6 +233,7 @@ final class LiveOverlayController {
         isLiveMode = false
         livePanel?.orderOut(nil)
         hidePilotOverlays()
+        onExitLive?()
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
