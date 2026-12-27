@@ -141,12 +141,6 @@
           ["edSaveBtn", "save", "Kaydet"],
         ]
       : [
-          ["orbitBtn", "orbit", "Orbit"],
-          ["liveBtn", "live", "Canlı"],
-          ["modelBtn", "model", "Model"],
-          ["editorBtn", "code", "Kod"],
-          ["historyBtn", "history", "Geçmiş"],
-          ["settingsBtn", "settings", "Ayarlar"],
           ["micBtn", "mic", "Mic"],
           ["runBtn", "send", "Çalıştır"],
         ];
