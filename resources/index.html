@@ -104,29 +104,72 @@
     display: flex; align-items: center; gap: 4px; cursor: default;
   }
   .ctrl-search {
-    background: color-mix(in srgb, var(--surface) 88%, transparent);
-    border: 1px solid var(--border);
-    color: var(--ink); font-family: var(--mono); font-size: 10.5px;
-    letter-spacing: 0.04em;
-    padding: 5px 10px; width: 132px; border-radius: 3px; outline: none;
-    transition: all 0.18s ease;
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    border: 1px solid var(--border-soft);
+    color: var(--ink); font-family: var(--sans); font-size: 11px;
+    padding: 5px 11px; width: 122px; height: 28px; border-radius: 999px; outline: none;
+    transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .ctrl-search::placeholder { color: var(--dim); text-transform: uppercase; letter-spacing: 0.1em; font-size: 9.5px; }
-  .ctrl-search:focus { border-color: var(--accent); width: 164px; box-shadow: 0 0 0 1px var(--accent-soft); }
+  .ctrl-search::placeholder { color: var(--dim); font-size: 10.5px; }
+  .ctrl-search:focus { border-color: var(--accent); width: 164px; box-shadow: 0 0 0 2px var(--accent-soft); }
 
   .ctrl-btn {
-    background: transparent;
+    width: 28px; height: 28px; padding: 0;
+    display: inline-grid; place-items: center;
+    background: rgba(128, 128, 128, 0.06);
     border: 1px solid var(--border-soft);
-    color: var(--muted); font-family: var(--mono); font-size: 10px; font-weight: 600;
-    letter-spacing: 0.1em; text-transform: uppercase;
-    padding: 5px 10px; border-radius: 3px; cursor: pointer;
-    transition: all 0.15s ease;
+    border-radius: 8px;
+    color: var(--muted); cursor: pointer;
+    transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .ctrl-btn:hover { color: var(--ink); border-color: var(--border); background: rgba(128, 128, 128, 0.08); }
+  .ctrl-btn svg {
+    width: 14px; height: 14px;
+    stroke: currentColor; fill: none;
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ctrl-btn:hover {
+    color: var(--ink); border-color: var(--border);
+    background: rgba(128, 128, 128, 0.14);
+    transform: translateY(-0.5px);
+  }
   .ctrl-btn.active {
-    color: var(--accent); border-color: var(--accent);
+    color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
     background: var(--accent-soft);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 18%, transparent);
   }
+  .ctrl-btn.live-mode-btn {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border-radius: 999px;
+  }
+  .ctrl-btn.live-mode-btn:hover {
+    background: var(--accent); color: #0b0c0f; border-color: var(--accent);
+    box-shadow: 0 0 14px var(--accent-soft);
+  }
+  .ctrl-sep {
+    width: 1px; height: 16px; margin: 0 3px;
+    background: var(--border-soft);
+  }
+  .act-item {
+    padding: 9px 10px; border-radius: 6px;
+    background: rgba(128, 128, 128, 0.08);
+    border: 1px solid var(--border-soft);
+    margin-bottom: 6px;
+  }
+  .act-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 9.5px; color: var(--dim); margin-bottom: 4px;
+  }
+  .act-tag {
+    padding: 1px 6px; border-radius: 3px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; background: var(--accent-soft); color: var(--accent);
+  }
+  .act-tag.pilot { background: rgba(255, 69, 69, 0.16); color: #ff6b6b; }
+  .act-tag.instant { background: rgba(46, 229, 157, 0.14); color: #2ee59d; }
+  .act-tag.safety { background: rgba(255, 176, 46, 0.16); color: #ffb02e; }
+  .act-title { font-size: 12px; font-weight: 600; color: var(--ink); line-height: 1.35; }
+  .act-detail { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-top: 3px; white-space: pre-wrap; word-break: break-word; }
 
   /* Tactical stats readout chip */
   .hud-meta {
@@ -584,12 +627,31 @@
     <div class="hud-title"><span class="status-dot" id="led"></span>Korteks</div>
     <div class="hud-controls" id="topControls">
       <input class="ctrl-search" id="searchInput" type="text" placeholder="Ara…" autocomplete="off" />
-      <button class="ctrl-btn active" id="orbitBtn">Orbit</button>
-      <button class="ctrl-btn" id="liveBtn">Canlı</button>
-      <button class="ctrl-btn" id="modelBtn">Model</button>
-      <button class="ctrl-btn" id="editorBtn">Kod</button>
-      <button class="ctrl-btn" id="historyBtn">Geçmiş</button>
-      <button class="ctrl-btn" id="settingsBtn">Ayarlar</button>
+      <span class="ctrl-sep"></span>
+      <button class="ctrl-btn live-mode-btn" id="liveModeBtn" title="Live Mod (⌥+Space)" aria-label="Live Mod">
+        <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
+      <button class="ctrl-btn active" id="orbitBtn" title="3D Orbit Döndürme" aria-label="Orbit">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-24 12 12)"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button class="ctrl-btn" id="liveBtn" title="Canlı AI Diff" aria-label="Canlı Diff">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="7" y1="9" x2="9" y2="9"/><line x1="15" y1="9" x2="17" y2="9"/><line x1="16" y1="8" x2="16" y2="10"/></svg>
+      </button>
+      <button class="ctrl-btn" id="activityBtn" title="Live & Pilot Aktivite Logu" aria-label="Aktivite">
+        <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>
+      </button>
+      <button class="ctrl-btn" id="modelBtn" title="3D Model İnceleyici" aria-label="3D Model">
+        <svg viewBox="0 0 24 24"><path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z"/><polyline points="4 7 12 11.5 20 7"/><line x1="12" y1="11.5" x2="12" y2="21.5"/></svg>
+      </button>
+      <button class="ctrl-btn" id="editorBtn" title="Kod Editörü (⌘E)" aria-label="Kod Editörü">
+        <svg viewBox="0 0 24 24"><polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
+      </button>
+      <button class="ctrl-btn" id="historyBtn" title="Sohbet Geçmişi" aria-label="Geçmiş">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      </button>
+      <button class="ctrl-btn" id="settingsBtn" title="Ayarlar (⌘,)" aria-label="Ayarlar">
+        <svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="var(--bg)"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="var(--bg)"/></svg>
+      </button>
     </div>
   </header>
 
@@ -691,6 +753,18 @@
     </div>
   </aside>
 
+  <aside class="history-panel" id="activityPanel">
+    <div class="sheet-head">
+      <span class="sheet-badge">Live & Pilot Aktivite Logu</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button class="mini-btn" id="clearActivityBtn" style="padding:3px 8px;font-size:10px;">Temizle</button>
+        <button class="sheet-close" id="closeActivity">✕</button>
+      </div>
+    </div>
+    <div class="s-note" style="margin:0 0 10px;">Live Mod, anlık komutlar ve Pilot adımları burada sessizce kaydedilir.</div>
+    <div class="hist-list" id="activityList"></div>
+  </aside>
+
   <aside class="history-panel" id="historyPanel">
     <div class="sheet-head">
       <span class="sheet-badge">Kayıtlı Sohbetler</span>
@@ -739,6 +813,23 @@
           <button class="mini-btn" id="captureSizeBtn">Mevcut</button>
         </div>
         <button class="primary-btn" id="applySizeBtn">Kaydet ve Boyutlandır</button>
+      </div>
+
+      <div>
+        <div class="s-group-label">Live & Pilot Hızlı API (Ücretsiz)</div>
+        <select class="s-select" id="liveProviderSelect" style="margin-bottom:8px;">
+          <option value="gemini">Gemini (Google AI Studio — Ücretsiz)</option>
+          <option value="groq">Groq (Ücretsiz)</option>
+          <option value="nvidia">NVIDIA NIM (build.nvidia.com — Ücretsiz)</option>
+          <option value="openrouter">OpenRouter (:free — Ücretsiz)</option>
+        </select>
+        <input class="s-input" id="liveApiKeyInput" type="password" placeholder="API anahtarını yapıştır (ör. AIza… / gsk_… / nvapi-…)" autocomplete="off" style="margin-bottom:8px;" />
+        <input class="s-input" id="liveModelInput" type="text" placeholder="Model (boş bırak: en hızlı varsayılan)" autocomplete="off" />
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button class="primary-btn" id="saveLiveKeyBtn" style="margin-top:0;flex:1;">API Anahtarını Kaydet</button>
+          <button class="mini-btn" id="clearLiveKeyBtn" style="padding:8px 10px;">Sil</button>
+        </div>
+        <div class="s-note" id="liveKeyStatus">Live Mod için ücretsiz bir API anahtarı gerekli.</div>
       </div>
 
       <div>
@@ -832,7 +923,153 @@
   const historyBtn = document.getElementById("historyBtn");
   const editorBtn = document.getElementById("editorBtn");
   const liveBtn = document.getElementById("liveBtn");
+  const liveModeBtn = document.getElementById("liveModeBtn");
+  const activityBtn = document.getElementById("activityBtn");
+  const activityPanel = document.getElementById("activityPanel");
+  const activityList = document.getElementById("activityList");
+  const closeActivityBtn = document.getElementById("closeActivity");
+  const clearActivityBtn = document.getElementById("clearActivityBtn");
   const modelBtn = document.getElementById("modelBtn");
+  let activityItems = [];
+
+  function renderActivityList() {
+    if (!activityList) return;
+    if (!activityItems.length) {
+      activityList.innerHTML = `<div class="s-note" style="padding:12px 4px;">Henüz Live / Pilot aktivitesi yok.</div>`;
+      return;
+    }
+    const labels = { pilot: "PİLOT", instant: "ANLIK", live: "LIVE", memory: "HAFIZA", vision: "EKRAN", safety: "GÜVENLİK", chat: "SOHBET", voice: "SES" };
+    activityList.innerHTML = activityItems.map(it => {
+      const cat = String(it.category || "live");
+      const tag = labels[cat] || cat.toUpperCase();
+      const div = document.createElement("div");
+      div.textContent = it.title || "";
+      const safeTitle = div.innerHTML;
+      div.textContent = it.detail || "";
+      const safeDetail = div.innerHTML;
+      return `<div class="act-item">
+        <div class="act-head"><span class="act-tag ${cat}">${tag}</span><span>${it.ts || ""}</span></div>
+        <div class="act-title">${safeTitle}</div>
+        ${safeDetail ? `<div class="act-detail">${safeDetail}</div>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  async function loadActivity() {
+    try {
+      const res = await fetch("/api/activity");
+      const data = await res.json();
+      if (Array.isArray(data.items)) {
+        activityItems = data.items;
+        renderActivityList();
+      }
+    } catch {}
+  }
+
+  const liveProviderSelect = document.getElementById("liveProviderSelect");
+  const liveApiKeyInput = document.getElementById("liveApiKeyInput");
+  const liveModelInput = document.getElementById("liveModelInput");
+  const saveLiveKeyBtn = document.getElementById("saveLiveKeyBtn");
+  const clearLiveKeyBtn = document.getElementById("clearLiveKeyBtn");
+  const liveKeyStatus = document.getElementById("liveKeyStatus");
+  let liveApiHasKey = false;
+
+  async function loadLiveConfig() {
+    try {
+      const res = await fetch("/api/live/config");
+      const d = await res.json();
+      if (!d.ok) return;
+      liveApiHasKey = !!d.hasKey;
+      if (liveProviderSelect && d.provider) liveProviderSelect.value = d.provider;
+      if (liveModelInput) liveModelInput.placeholder = `Varsayılan: ${d.model || "gemini-2.5-flash"}`;
+      if (liveKeyStatus) {
+        liveKeyStatus.textContent = d.hasKey
+          ? `✓ Aktif (${d.provider.toUpperCase()} · ${d.maskedKey})`
+          : "⚠ Anahtar yok — Live Mod çalışması için ücretsiz API anahtarı gir.";
+        liveKeyStatus.style.color = d.hasKey ? "#2ee59d" : "#ffb02e";
+      }
+    } catch {}
+  }
+
+  function openSettingsForApiKey(msg) {
+    closeAllDrawers();
+    settingsPanel.classList.add("open");
+    settingsBtn.classList.add("active");
+    showToast(msg || "Live Mod için önce Ayarlar'dan ücretsiz bir API anahtarı ekle.");
+    setTimeout(() => {
+      liveApiKeyInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+      liveApiKeyInput?.focus();
+    }, 180);
+  }
+  window.__jarvisRequireLiveApiKey = (msg) => openSettingsForApiKey(msg);
+
+  saveLiveKeyBtn?.addEventListener("click", async () => {
+    const provider = liveProviderSelect?.value || "gemini";
+    const apiKey = (liveApiKeyInput?.value || "").trim();
+    const model = (liveModelInput?.value || "").trim();
+    if (!apiKey && !liveApiHasKey) {
+      showToast("Önce bir API anahtarı yapıştır.");
+      liveApiKeyInput?.focus();
+      return;
+    }
+    const payload = { provider, model };
+    if (apiKey) payload.apiKey = apiKey;
+    const res = await fetch("/api/live/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await res.json();
+    if (d.ok) {
+      if (liveApiKeyInput) liveApiKeyInput.value = "";
+      await loadLiveConfig();
+      showToast("Live API anahtarı kaydedildi. Artık Live Mod hazır!");
+    }
+  });
+
+  clearLiveKeyBtn?.addEventListener("click", async () => {
+    await fetch("/api/live/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: liveProviderSelect?.value || "gemini", apiKey: "", model: "" }),
+    });
+    if (liveApiKeyInput) liveApiKeyInput.value = "";
+    if (liveModelInput) liveModelInput.value = "";
+    await loadLiveConfig();
+    showToast("Live API anahtarı silindi.");
+  });
+
+  liveModeBtn?.addEventListener("click", async () => {
+    await loadLiveConfig();
+    if (!liveApiHasKey) {
+      openSettingsForApiKey("Live Mod için önce Ayarlar'dan ücretsiz bir API anahtarı (Gemini / Groq / NVIDIA) ekle.");
+      return;
+    }
+    if (window.webkit?.messageHandlers?.liveControl) {
+      window.webkit.messageHandlers.liveControl.postMessage("enter");
+    } else {
+      window.open("/live", "KorteksLive", "width=420,height=260");
+    }
+  });
+
+  activityBtn?.addEventListener("click", () => {
+    const open = activityPanel.classList.contains("open");
+    closeAllDrawers();
+    if (!open) {
+      activityPanel.classList.add("open");
+      activityBtn.classList.add("active");
+      loadActivity();
+    }
+  });
+  closeActivityBtn?.addEventListener("click", () => {
+    activityPanel.classList.remove("open");
+    activityBtn.classList.remove("active");
+  });
+  clearActivityBtn?.addEventListener("click", async () => {
+    await fetch("/api/activity/clear", { method: "POST", body: "{}" }).catch(() => {});
+    activityItems = [];
+    renderActivityList();
+  });
   const toast = document.getElementById("toast");
   const inspector = document.getElementById("inspector");
   const settingsPanel = document.getElementById("settingsPanel");
@@ -1137,6 +1374,7 @@
     historyPanel.classList.remove("open"); historyBtn.classList.remove("active");
     editorPanel.classList.remove("open"); editorBtn.classList.remove("active");
     livePanel.classList.remove("open"); liveBtn.classList.remove("active");
+    activityPanel?.classList.remove("open"); activityBtn?.classList.remove("active");
     modelViewer?.close(); modelBtn?.classList.remove("active");
   }
 
@@ -2494,6 +2732,19 @@
     es.addEventListener("permission_request", ev => showPermission(JSON.parse(ev.data)));
     es.addEventListener("permission_resolved", () => showPermission(null));
     es.addEventListener("ai_file_event", ev => pushAiFileEvent(JSON.parse(ev.data), true));
+    es.addEventListener("activity", ev => {
+      try {
+        const entry = JSON.parse(ev.data);
+        activityItems.unshift(entry);
+        if (activityItems.length > 120) activityItems.length = 120;
+        if (activityPanel?.classList.contains("open")) renderActivityList();
+        triggerPulse(["core:jarvis"]);
+      } catch {}
+    });
+    es.addEventListener("activity_cleared", () => {
+      activityItems = [];
+      if (activityPanel?.classList.contains("open")) renderActivityList();
+    });
     es.onerror = () => led.classList.add("offline");
   }
 
@@ -2523,7 +2774,7 @@
   renderThemeGrid();
   applyThemeVisuals();
   window.webkit?.messageHandlers?.voiceControl?.postMessage("listVoices");
-  fetch("/api/state").then(r => r.json()).then(st => { applySavedState(st); loadModels(); }).catch(() => loadModels());
+  fetch("/api/state").then(r => r.json()).then(st => { applySavedState(st); loadModels(); loadLiveConfig(); }).catch(() => { loadModels(); loadLiveConfig(); });
   fetch("/api/agent-status").then(r => r.json()).then(setAgentUI).catch(() => {});
   fetch("/api/graph").then(r => r.json()).then(g => applyGraph(g)).catch(() => {});
   connectSSE();

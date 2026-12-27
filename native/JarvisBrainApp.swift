@@ -34,12 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var silenceTimer: Timer?
     private let handTracker = NativeHandTracker()
     private var lastHandPushAt: CFTimeInterval = 0
+    private var liveOverlay: LiveOverlayController?
+    private var pilotBridge: MacPilotBridge?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         synthesizer.delegate = self
         setupMenu()
         setupWindow()
+        let overlay = LiveOverlayController(mainWindow: window, messageHandler: self)
+        liveOverlay = overlay
+        pilotBridge = MacPilotBridge(overlay: overlay)
         ensureBackendAndLoad()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -62,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        pilotBridge?.stop()
         stopSpeaking()
         if isListening || hasInputTap || audioEngine.isRunning {
             stopListening(emitDone: false)
@@ -73,7 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func sendJS(_ js: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            guard let self = self else { return }
+            if self.liveOverlay?.isLiveMode == true,
+               (js.contains("__jarvisVoice") || js.contains("__jarvisTts")) {
+                self.liveOverlay?.sendJS(js)
+            } else {
+                self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
         }
     }
 
@@ -173,6 +185,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     editorWindow?.backgroundColor = color
                     let isLight = (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114) > 0.55
                     editorWindow?.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+                }
+            }
+            return
+        }
+
+        if message.name == "liveControl" {
+            if let action = message.body as? String {
+                if action == "enter" {
+                    liveOverlay?.enterLiveMode()
+                } else if action == "exit" {
+                    stopSpeaking()
+                    if isListening { stopListening(emitDone: true) }
+                    liveOverlay?.exitLiveMode()
+                } else if action == "drag" {
+                    liveOverlay?.dragLivePanel()
+                } else if action == "openAccessibility" {
+                    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                    _ = AXIsProcessTrustedWithOptions(opts)
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } else if action == "openScreenRecording" {
+                    _ = CGRequestScreenCaptureAccess()
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } else if let dict = message.body as? [String: Any],
+                      let action = dict["action"] as? String {
+                if action == "resize",
+                   let w = (dict["width"] as? NSNumber)?.doubleValue,
+                   let h = (dict["height"] as? NSNumber)?.doubleValue {
+                    liveOverlay?.resizeLivePanel(width: CGFloat(w), height: CGFloat(h))
+                } else if action == "setAccent",
+                          let hex = dict["hex"] as? String,
+                          let color = hexColor(hex) {
+                    liveOverlay?.setThemeAccent(color)
                 }
             }
             return
@@ -293,6 +342,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func speak(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if isListening {
+            stopListening(emitDone: false)
+        }
         stopSpeaking()
         // Feed chunks strictly one-by-one via AVSpeechSynthesizerDelegate so Enhanced/Premium voices never truncate long replies
         activeVoice = bestVoice()
@@ -301,7 +353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func speakNextChunk() {
-        guard !speechQueue.isEmpty else { return }
+        guard !speechQueue.isEmpty else {
+            sendJS("window.__jarvisTtsDone && window.__jarvisTtsDone();")
+            return
+        }
         let next = speechQueue.removeFirst()
         let utterance = AVSpeechUtterance(string: next)
         utterance.voice = activeVoice ?? bestVoice()
@@ -481,13 +536,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         sendJS("window.__jarvisVoiceState && window.__jarvisVoiceState(\"listening\");")
         startRecognitionTask(with: recognizer)
 
-        // Silence detector: auto-send only after a relaxed 4.2s of true silence (both transcript & mic RMS)
+        // Silence detector: snappy 1.8s in Live Mode, relaxed 4.2s in main window
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             guard let self = self, self.isListening, self.autoSendEnabled else { return }
             let spoken = self.lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !spoken.isEmpty, self.lastSpeechDate != Date.distantPast else { return }
-            if Date().timeIntervalSince(self.lastSpeechDate) >= 4.2 {
+            let threshold: TimeInterval = (self.liveOverlay?.isLiveMode == true) ? 1.1 : 4.2
+            if Date().timeIntervalSince(self.lastSpeechDate) >= threshold {
                 let finalPrompt = spoken
                 self.stopListening(emitDone: true)
                 self.sendJS("window.__jarvisVoiceAutoSend && window.__jarvisVoiceAutoSend(\(self.jsonString(finalPrompt)));")
@@ -528,6 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Ayarlar…", action: #selector(openSettings), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Live Modu Aç/Kapat", action: #selector(toggleLiveMode), keyEquivalent: "l")
         appMenu.addItem(withTitle: "Kod Editörü", action: #selector(openEditorWindow), keyEquivalent: "e")
         appMenu.addItem(withTitle: "Yenile", action: #selector(reloadPage), keyEquivalent: "r")
         appMenu.addItem(NSMenuItem.separator())
@@ -595,6 +652,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         contentController.add(self, name: "windowControl")
         contentController.add(self, name: "voiceControl")
         contentController.add(self, name: "handControl")
+        contentController.add(self, name: "liveControl")
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -611,6 +669,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     @objc private func openSettings() {
         sendJS("window.__jarvisToggleSettings && window.__jarvisToggleSettings();")
+    }
+
+    @objc private func toggleLiveMode() {
+        liveOverlay?.toggleLiveMode()
     }
 
     @objc private func reloadPage() {
@@ -729,6 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         checkHealth { [weak self] ok in
             guard let self = self else { return }
             if ok {
+                self.pilotBridge?.start()
                 var req = URLRequest(url: self.baseURL)
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 self.webView.load(req)
@@ -917,7 +980,12 @@ final class NativeHandTracker: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+@main
+struct KorteksEntry {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

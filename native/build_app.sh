@@ -14,8 +14,14 @@ mkdir -p "$ICONSET_DIR"
 
 # Bundle backend & UI inside the .app so DMG installs work standalone for any user
 cp "$DIR/../scripts/jarvis_brain_app.py" "$RES_DIR/scripts/jarvis_brain_app.py"
+cp "$DIR/../scripts/safety_guard.py" "$RES_DIR/scripts/safety_guard.py"
+cp "$DIR/../scripts/fast_llm.py" "$RES_DIR/scripts/fast_llm.py"
+cp "$DIR/../scripts/instant_commands.py" "$RES_DIR/scripts/instant_commands.py"
+cp "$DIR/../scripts/live_memory.py" "$RES_DIR/scripts/live_memory.py"
+cp "$DIR/../scripts/pilot_engine.py" "$RES_DIR/scripts/pilot_engine.py"
 cp "$DIR/../resources/index.html" "$RES_DIR/resources/index.html"
 cp "$DIR/../resources/editor.html" "$RES_DIR/resources/editor.html"
+cp "$DIR/../resources/live.html" "$RES_DIR/resources/live.html"
 if [ -d "$DIR/../resources/hud" ]; then
   rm -rf "$RES_DIR/resources/hud"
   cp -R "$DIR/../resources/hud" "$RES_DIR/resources/hud"
@@ -76,12 +82,15 @@ PLIST
 
 swiftc -O \
   -framework Cocoa \
+  -framework ApplicationServices \
   -framework WebKit \
   -framework AVFoundation \
   -framework CoreVideo \
   -framework Speech \
   -framework Vision \
   "$DIR/JarvisBrainApp.swift" \
+  "$DIR/LiveOverlayController.swift" \
+  "$DIR/MacPilotBridge.swift" \
   -o "$MACOS_DIR/Korteks"
 
 touch "$APP_BUNDLE"

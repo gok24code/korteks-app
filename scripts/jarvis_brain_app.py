@@ -26,8 +26,19 @@ from typing import Any, Dict, List, Tuple
 
 CONFIG_ROOT = Path.home() / ".gemini" / "config"
 APP_ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from fast_llm import LiveKeyStore, PROVIDER_DEFAULTS
+from instant_commands import try_instant_command
+from live_memory import LiveMemoryStore
+from pilot_engine import PilotEngine, SwiftPilotBridge
+from safety_guard import ActivityLogger, redact as _safety_redact
+
 HTML_PATH = APP_ROOT / "resources" / "index.html"
 EDITOR_HTML_PATH = APP_ROOT / "resources" / "editor.html"
+LIVE_HTML_PATH = APP_ROOT / "resources" / "live.html"
 HUD_DIR = APP_ROOT / "resources" / "hud"
 GEMINI_MD = CONFIG_ROOT / "GEMINI.md"
 SKILLS_DIR = CONFIG_ROOT / "skills"
@@ -45,6 +56,8 @@ STATE_FILE = (
     )
 )
 HISTORY_FILE = STATE_FILE.parent / "conversations.json"
+ACTIVITY_LOG_FILE = STATE_FILE.parent / "activity_log.jsonl"
+LIVE_KEYS_FILE = STATE_FILE.parent / "live-keys.json"
 AGY_BIN = Path.home() / ".local" / "bin" / "agy"
 FORBIDDEN_ROOTS = ("/", "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/Applications", "/var")
 
@@ -2333,6 +2346,51 @@ def _watcher_loop(stop_event: threading.Event) -> None:
         stop_event.wait(WATCH_INTERVAL_SEC)
 
 
+def _broadcast_hub(event_name: str, payload: Dict[str, Any]) -> None:
+    try:
+        _get_hub().broadcast(event_name, payload)
+    except Exception:
+        pass
+
+
+ACTIVITY = ActivityLogger(
+    ACTIVITY_LOG_FILE,
+    on_event=lambda entry: _broadcast_hub("activity", entry),
+)
+LIVE_KEYS = LiveKeyStore(LIVE_KEYS_FILE)
+LIVE_MEMORY = LiveMemoryStore(MEMORY_DIR / "live-memory.md")
+PILOT_BRIDGE = SwiftPilotBridge()
+PILOT_ENGINE = PilotEngine(
+    agy_bin=AGY_BIN,
+    bridge=PILOT_BRIDGE,
+    activity=ACTIVITY,
+    broadcast=_broadcast_hub,
+    keystore=LIVE_KEYS,
+)
+
+_SCREEN_VISION_RE = re.compile(
+    r"(?i)(ekranımda\s+ne\s+var|ekranimda\s+ne\s+var|ekrana\s+bak|ekranı\s+gör|ekrani\s+gor|"
+    r"ekrandaki|ekranımda|ekranimda|bu\s+hatayı\s+açıkla|bu\s+hatayi\s+acikla|"
+    r"what'?s\s+on\s+my\s+screen|look\s+at\s+my\s+screen|see\s+my\s+screen)"
+)
+
+
+def _detect_pilot_intent(prompt: str, pilot_enabled: bool) -> Tuple[bool, str]:
+    """Detects explicit 'pilot mode' trigger or routes when Pilot mode is toggled on."""
+    raw = (prompt or "").strip()
+    low = raw.lower()
+    m = re.match(
+        r"^(?:hey\s+)?(?:korteks|jarvis)?[,\s]*(?:pilot\s+mod(?:u|unda|a)?|pilot\s+mode|pilot)[:,\.\s]*(.*)$",
+        low,
+    )
+    if m:
+        goal = raw[len(raw) - len(m.group(1)) :].strip() if m.group(1) else ""
+        return True, goal
+    if pilot_enabled:
+        return True, raw
+    return False, raw
+
+
 class BrainHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
@@ -2350,6 +2408,42 @@ class BrainHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
             self._send_json(200, {"ok": True, "service": "jarvis-brain"})
+            return
+        if path == "/api/activity":
+            self._send_json(200, {"ok": True, "items": ACTIVITY.recent(100)})
+            return
+        if path == "/api/live/config":
+            providers = [
+                {"id": k, "label": v["label"], "defaultModel": v["model"]}
+                for k, v in PROVIDER_DEFAULTS.items()
+            ]
+            self._send_json(200, {"ok": True, **LIVE_KEYS.public_info(), "providers": providers})
+            return
+        if path == "/api/pilot/status":
+            self._send_json(200, {"ok": True, "pilot": PILOT_ENGINE.get_status()})
+            return
+        if path == "/api/pilot/bridge":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            q = PILOT_BRIDGE.subscribe()
+            try:
+                self.wfile.write(b"event: ready\ndata: {\"ok\":true}\n\n")
+                self.wfile.flush()
+                while True:
+                    try:
+                        msg = q.get(timeout=15)
+                        self.wfile.write(msg.encode("utf-8"))
+                        self.wfile.flush()
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                PILOT_BRIDGE.unsubscribe(q)
             return
         if path == "/api/code/interpreters":
             root = _safe_project_root()
@@ -2557,6 +2651,18 @@ class BrainHandler(BaseHTTPRequestHandler):
             }.get(asset.suffix, "application/octet-stream")
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/live":
+            if not LIVE_HTML_PATH.exists():
+                self._send_json(404, {"error": "live.html not found"})
+                return
+            body = LIVE_HTML_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2867,7 +2973,185 @@ class BrainHandler(BaseHTTPRequestHandler):
             target_dir = str(body.get("targetDir") or "")
             mode = str(body.get("mode") or "plan")
             ok, msg, code = RUNNER.start(prompt, target_dir, mode)
+            if ok:
+                ACTIVITY.record(
+                    "voice" if body.get("source") == "live" else "chat",
+                    _safety_redact(prompt)[:90],
+                    f"Mod: {mode}",
+                    source=str(body.get("source") or "main"),
+                )
             self._send_json(code, {"ok": ok, "message": msg, "status": RUNNER.status()})
+            return
+
+        if path == "/api/activity/clear":
+            ACTIVITY.clear()
+            _broadcast_hub("activity_cleared", {"ok": True})
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/activity":
+            entry = ACTIVITY.record(
+                category=str(body.get("category") or "live"),
+                title=str(body.get("title") or "Olay"),
+                detail=str(body.get("detail") or ""),
+                source=str(body.get("source") or "live"),
+                status=str(body.get("status") or "ok"),
+            )
+            self._send_json(200, {"ok": True, "entry": entry})
+            return
+
+        if path == "/api/live/config":
+            provider = str(body.get("provider") or "gemini")
+            raw_key = body.get("apiKey")
+            api_key = None if raw_key is None else str(raw_key)
+            model = str(body.get("model") or "")
+            info = LIVE_KEYS.save(provider, api_key=api_key, model=model)
+            _broadcast_hub("live_config", info)
+            self._send_json(200, {"ok": True, **info})
+            return
+
+        if path == "/api/pilot/toggle":
+            enabled = bool(body.get("enabled"))
+            if enabled and not LIVE_KEYS.has_key():
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "needsApiKey": True,
+                        "error": "Live Mod ve Pilot için önce Ayarlar'dan ücretsiz bir API anahtarı eklemelisin.",
+                    },
+                )
+                return
+            st = PILOT_ENGINE.set_enabled(enabled)
+            self._send_json(200, {"ok": True, "pilot": st})
+            return
+
+        if path == "/api/pilot/stop":
+            reason = str(body.get("reason") or "Kullanıcı durdurdu")
+            PILOT_ENGINE.stop(reason)
+            self._send_json(200, {"ok": True, "pilot": PILOT_ENGINE.get_status()})
+            return
+
+        if path == "/api/pilot/approve":
+            app_id = str(body.get("id") or "")
+            allow = bool(body.get("allow"))
+            resolved = PILOT_ENGINE.resolve_approval(app_id, allow)
+            self._send_json(200 if resolved else 404, {"ok": resolved, "pilot": PILOT_ENGINE.get_status()})
+            return
+
+        if path == "/api/pilot/bridge/result":
+            req_id = str(body.get("id") or "")
+            result = body.get("result") if isinstance(body.get("result"), dict) else {"ok": False}
+            ok = PILOT_BRIDGE.resolve(req_id, result)
+            self._send_json(200, {"ok": ok})
+            return
+
+        if path == "/api/pilot/killswitch":
+            reason = str(body.get("reason") or "ESC×2 / Fare hareketi ile durduruldu")
+            PILOT_ENGINE.stop(reason)
+            self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/live/command":
+            if not LIVE_KEYS.has_key():
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "needsApiKey": True,
+                        "error": "Live Mod için önce Ayarlar'dan ücretsiz bir API anahtarı (Gemini / Groq / NVIDIA) eklemelisin.",
+                    },
+                )
+                return
+            prompt = str(body.get("prompt") or "").strip()
+            if not prompt:
+                self._send_json(400, {"ok": False, "error": "Boş komut."})
+                return
+
+            # 1) Fast deterministic macOS Instant Commands (~0.1s, zero LLM)
+            def _on_timer(msg: str) -> None:
+                ACTIVITY.record("instant", "Zamanlayıcı tamamlandı", msg, source="live")
+                _broadcast_hub("live_speak", {"text": msg})
+
+            instant = try_instant_command(prompt, on_timer_done=_on_timer)
+            if instant and instant.get("handled"):
+                ACTIVITY.record(
+                    "instant",
+                    _safety_redact(prompt)[:80],
+                    str(instant.get("reply") or ""),
+                    source="live",
+                    meta=instant.get("meta") if isinstance(instant.get("meta"), dict) else None,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "route": "instant",
+                        "reply": instant.get("reply", ""),
+                        "action": instant.get("action", ""),
+                    },
+                )
+                return
+
+            # 1.5) Live Memory ("Bunu hatırla / ... nerede? / ... unut") -> writes into jarvis-hafiza & pulses 3D graph
+            mem_res = LIVE_MEMORY.try_handle(prompt)
+            if mem_res and mem_res.get("handled"):
+                ACTIVITY.record(
+                    "memory" if not mem_res.get("blocked") else "safety",
+                    _safety_redact(prompt)[:80],
+                    str(mem_res.get("reply") or ""),
+                    source="live",
+                    status="warn" if mem_res.get("blocked") else "ok",
+                )
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "route": "memory",
+                        "reply": mem_res.get("reply", ""),
+                        "action": mem_res.get("action", ""),
+                    },
+                )
+                return
+
+            # 1.75) Screen Vision ("Ekranımda ne var? / Ekrana bak / Bu hatayı açıkla")
+            if _SCREEN_VISION_RE.search(prompt) and not bool(body.get("pilot") or PILOT_ENGINE.state["enabled"]):
+                st_settings = (_load_state().get("settings") or {})
+                model_id = str(st_settings.get("model") or "")
+                vres = PILOT_ENGINE.analyze_screen(prompt, model=model_id)
+                self._send_json(200 if vres.get("ok") else 400, {**vres, "route": "vision"})
+                return
+
+            # 2) Explicit "pilot modu kapat / aç" or Pilot Mode goal
+            low = prompt.lower().strip(" .!?")
+            if low in ("pilot modu kapat", "pilotu kapat", "pilot mode off", "stop pilot"):
+                st = PILOT_ENGINE.set_enabled(False)
+                self._send_json(200, {"ok": True, "route": "pilot_toggle", "reply": "Pilot modu kapatıldı.", "pilot": st})
+                return
+            if low in ("pilot modu aç", "pilot modunu aç", "pilot mode", "pilot mode on", "pilotu aç"):
+                st = PILOT_ENGINE.set_enabled(True)
+                self._send_json(200, {"ok": True, "route": "pilot_toggle", "reply": "Pilot modu hazır. Ne yapmamı istersin?", "pilot": st})
+                return
+
+            use_pilot, pilot_goal = _detect_pilot_intent(prompt, bool(body.get("pilot") or PILOT_ENGINE.state["enabled"]))
+            if use_pilot:
+                if not pilot_goal:
+                    st = PILOT_ENGINE.set_enabled(True)
+                    self._send_json(200, {"ok": True, "route": "pilot_toggle", "reply": "Pilot modu aktif. Görevini söyle.", "pilot": st})
+                    return
+                st_settings = (_load_state().get("settings") or {})
+                model_id = str(st_settings.get("model") or "")
+                res = PILOT_ENGINE.run_async(
+                    pilot_goal,
+                    model=model_id,
+                    on_speak=lambda txt: _broadcast_hub("live_speak", {"text": txt}),
+                )
+                self._send_json(200 if res.get("ok") else 400, {**res, "route": "pilot"})
+                return
+
+            # 3) Fast Direct HTTP Streaming Chat (~0.5-0.9s, silently logged to Korteks)
+            qres = PILOT_ENGINE.quick_chat(prompt)
+            self._send_json(200 if qres.get("ok") else 400, {**qres, "route": "quick_chat"})
             return
 
         if path == "/api/command/stop":

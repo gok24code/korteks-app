@@ -2,6 +2,8 @@
 SKILL.md
 resources/state.json
 resources/conversations.json
+resources/activity_log.jsonl
+resources/live-keys.json
 resources/backups/
 
 # Build artifacts
@@ -9,6 +11,7 @@ native/Korteks.app/
 native/Jarvis Brain.app/
 native/AppIcon.iconset/
 native/icon_1024.png
+*.dmg
 __pycache__/
 *.pyc
 *.log

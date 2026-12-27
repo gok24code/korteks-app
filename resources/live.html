@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Korteks Live</title>
+<style>
+  :root {
+    --bg: #111216;
+    --ink: #f5f6f8;
+    --muted: rgba(245, 246, 248, 0.62);
+    --dim: rgba(245, 246, 248, 0.36);
+    --accent: #e5a93c;
+    --accent-soft: rgba(229, 169, 60, 0.22);
+    --ok: #30d158;
+    --danger: #ff453a;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none; -webkit-user-select: none;
+  }
+
+  .shell {
+    width: 100%; height: 100%;
+    padding: 6px 8px;
+    display: flex; flex-direction: column;
+  }
+
+  /* Apple Liquid Glass Dynamic Island Pill */
+  .capsule {
+    flex: 1;
+    position: relative;
+    display: flex; flex-direction: column;
+    border-radius: 30px;
+    background:
+      radial-gradient(120% 140% at 12% 0%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 52%),
+      linear-gradient(180deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.02) 48%, rgba(0,0,0,0.16) 100%),
+      color-mix(in srgb, var(--bg) 80%, rgba(16, 17, 22, 0.86));
+    border: 0.75px solid rgba(255, 255, 255, 0.18);
+    box-shadow:
+      0 18px 42px rgba(0, 0, 0, 0.48),
+      0 2px 8px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(34px) saturate(190%);
+    -webkit-backdrop-filter: blur(34px) saturate(190%);
+    overflow: hidden;
+    transition: border-radius 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.22s ease,
+                box-shadow 0.22s ease;
+  }
+  .capsule.expanded { border-radius: 26px; }
+  .capsule.listening {
+    border-color: color-mix(in srgb, var(--accent) 62%, rgba(255,255,255,0.25));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
+      0 18px 44px rgba(0, 0, 0, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .capsule.pilot-busy {
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 2px var(--accent-soft),
+      0 20px 48px rgba(0, 0, 0, 0.56),
+      inset 0 1px 0 rgba(255, 255, 255, 0.30);
+  }
+
+  .top-row {
+    height: 58px; min-height: 58px;
+    padding: 0 12px 0 10px;
+    display: flex; align-items: center; gap: 11px;
+    cursor: grab;
+  }
+  .top-row:active { cursor: grabbing; }
+
+  /* Breathing 3D-lit Liquid Orb */
+  .orb-btn {
+    position: relative;
+    width: 38px; height: 38px; flex-shrink: 0;
+    border-radius: 50%; border: none; background: transparent;
+    cursor: pointer; display: grid; place-items: center; outline: none;
+  }
+  .orb-aura {
+    position: absolute; inset: -4px; border-radius: 50%;
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 34%, transparent) 0%, transparent 72%);
+    opacity: 0.72;
+    transition: transform 0.09s linear, opacity 0.2s ease;
+  }
+  .orb-ring {
+    position: absolute; inset: 1px; border-radius: 50%;
+    border: 1.25px solid color-mix(in srgb, var(--accent) 55%, rgba(255,255,255,0.22));
+    transition: transform 0.08s linear, border-color 0.2s ease;
+  }
+  .orb-core {
+    width: 18px; height: 18px; border-radius: 50%;
+    background:
+      radial-gradient(circle at 32% 28%, rgba(255,255,255,0.95) 0%, color-mix(in srgb, var(--accent) 88%, #fff) 36%, var(--accent) 68%, color-mix(in srgb, var(--accent) 35%, #000) 100%);
+    box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 75%, transparent);
+    transition: transform 0.1s ease, box-shadow 0.2s ease;
+  }
+  .capsule.busy .orb-ring,
+  .capsule.pilot-busy .orb-ring {
+    border-style: dashed;
+    animation: spin 1.8s linear infinite;
+  }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+  /* Center prompt & sleek micro status */
+  .input-wrap {
+    flex: 1; min-width: 0;
+    display: flex; flex-direction: column; justify-content: center;
+    cursor: default;
+  }
+  .live-input {
+    width: 100%; border: none; outline: none; background: transparent;
+    color: var(--ink); font-family: var(--sans); font-size: 13.5px; font-weight: 500;
+    letter-spacing: -0.01em;
+    user-select: text; -webkit-user-select: text;
+  }
+  .live-input::placeholder { color: var(--muted); font-weight: 400; }
+  .sub-row {
+    display: flex; align-items: center; gap: 5px; margin-top: 2px;
+  }
+  .sub-dot {
+    width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0;
+    background: var(--dim);
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+  }
+  .sub-dot.accent { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .sub-dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .sub-dot.danger { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+
+  .sub-status {
+    font-size: 10.5px; font-weight: 500; letter-spacing: 0.01em;
+    color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sub-status.accent { color: color-mix(in srgb, var(--accent) 92%, #fff); }
+  .sub-status.ok { color: var(--ok); }
+  .sub-status.danger { color: #ff6961; }
+
+  /* Apple-style circular icon cluster */
+  .actions {
+    display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+    cursor: default;
+  }
+  .icon-pill {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: 0.75px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--muted);
+    cursor: pointer; display: grid; place-items: center;
+    transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    outline: none;
+  }
+  .icon-pill svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+  .icon-pill:hover {
+    color: var(--ink);
+    background: rgba(255, 255, 255, 0.15);
+    transform: translateY(-0.5px);
+  }
+  .icon-pill.active {
+    color: #0b0c0f;
+    background: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 70%, #fff);
+    box-shadow: 0 0 14px var(--accent-soft), inset 0 1px 0 rgba(255,255,255,0.35);
+  }
+  .icon-pill.stop-btn {
+    color: #fff;
+    background: var(--danger);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow: 0 0 14px rgba(255, 69, 58, 0.38);
+  }
+
+  /* Soft Expandable Glass Drawer */
+  .drawer {
+    display: none;
+    border-top: 0.75px solid rgba(255, 255, 255, 0.10);
+    padding: 11px 16px 14px;
+    max-height: 204px; overflow-y: auto;
+    font-size: 12.5px; line-height: 1.5; color: var(--ink);
+    user-select: text; -webkit-user-select: text;
+  }
+  .drawer.open { display: block; }
+  .reply-meta {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; font-weight: 600; color: var(--dim);
+    letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 6px;
+  }
+  .clear-link {
+    background: rgba(255,255,255,0.08); border: none; border-radius: 999px;
+    color: var(--muted); font-size: 10px; font-weight: 500;
+    padding: 2px 9px; cursor: pointer;
+  }
+  .clear-link:hover { color: var(--ink); background: rgba(255,255,255,0.16); }
+  .reply-text { white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+
+  /* Inline Apple-style Approval Card */
+  .approval {
+    margin-top: 10px; padding: 10px 12px; border-radius: 16px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 0.75px solid color-mix(in srgb, var(--accent) 45%, rgba(255,255,255,0.14));
+  }
+  .approval-title {
+    font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 4px;
+  }
+  .approval-detail {
+    font-size: 11.5px; color: var(--muted);
+    white-space: pre-wrap; word-break: break-word; margin-bottom: 9px;
+  }
+  .approval-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ap-btn {
+    border: 0.75px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--ink); border-radius: 999px; padding: 5px 13px;
+    font-size: 11px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .ap-btn.allow { background: var(--accent); color: #0b0c0f; border-color: var(--accent); }
+  .ap-btn.deny { color: #ff6961; border-color: rgba(255, 105, 97, 0.35); }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <div class="capsule" id="capsule">
+      <div class="top-row" id="dragBar">
+        <button class="orb-btn" id="orbBtn" title="Konuş / Duraklat">
+          <span class="orb-aura" id="orbAura"></span>
+          <span class="orb-ring" id="orbRing"></span>
+          <span class="orb-core" id="orbCore"></span>
+        </button>
+
+        <div class="input-wrap">
+          <input class="live-input" id="liveInput" type="text" placeholder="Korteks'e sor veya yönlendir…" autocomplete="off" />
+          <div class="sub-row">
+            <span class="sub-dot" id="subDot"></span>
+            <div class="sub-status" id="subStatus">Hazır</div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button class="icon-pill active" id="hfBtn" title="Eller Serbest (Hands-Free)">
+            <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          </button>
+          <button class="icon-pill" id="wakeBtn" title="Wake Word (Yalnızca 'Korteks / Jarvis' ile uyan)">
+            <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+          </button>
+          <button class="icon-pill" id="pilotBtn" title="Pilot Modu (Ekranı Yönet)">
+            <svg viewBox="0 0 24 24"><path d="M4 4l7.2 16 2.5-6.3L20 11.2 4 4z"/></svg>
+          </button>
+          <button class="icon-pill stop-btn" id="stopBtn" style="display:none;" title="Durdur (ESC×2)">
+            <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="icon-pill" id="expandBtn" title="Korteks Ana Pencere">
+            <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="drawer" id="drawer">
+        <div class="reply-meta">
+          <span id="drawerTag">Canlı Akış</span>
+          <button class="clear-link" id="hideDrawerBtn">Gizle</button>
+        </div>
+        <div class="reply-text" id="replyText"></div>
+        <div id="approvalHost"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const capsule = document.getElementById("capsule");
+  const dragBar = document.getElementById("dragBar");
+  const orbBtn = document.getElementById("orbBtn");
+  const orbAura = document.getElementById("orbAura");
+  const orbRing = document.getElementById("orbRing");
+  const orbCore = document.getElementById("orbCore");
+  const liveInput = document.getElementById("liveInput");
+  const subDot = document.getElementById("subDot");
+  const subStatus = document.getElementById("subStatus");
+  const hfBtn = document.getElementById("hfBtn");
+  const wakeBtn = document.getElementById("wakeBtn");
+  const pilotBtn = document.getElementById("pilotBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const expandBtn = document.getElementById("expandBtn");
+  const drawer = document.getElementById("drawer");
+  const drawerTag = document.getElementById("drawerTag");
+  const replyText = document.getElementById("replyText");
+  const approvalHost = document.getElementById("approvalHost");
+  const hideDrawerBtn = document.getElementById("hideDrawerBtn");
+
+  let handsFree = true;
+  let wakeWordOnly = false;
+  let wakeAwakeUntil = 0;
+  let isSpeaking = false;
+  let resumeTimer = null;
+  let pilotEnabled = false;
+  let pilotRunning = false;
+  let agentRunning = false;
+  let voiceState = "idle";
+  let ttsEnabled = true;
+  let pendingPilotApproval = null;
+  let pendingAcpApproval = null;
+
+  const COMPACT_H = 72;
+  const EXPANDED_H = 268;
+
+  function resizePanel(expanded) {
+    capsule.classList.toggle("expanded", !!expanded);
+    window.webkit?.messageHandlers?.liveControl?.postMessage({
+      action: "resize",
+      width: 448,
+      height: expanded ? EXPANDED_H : COMPACT_H,
+    });
+  }
+
+  function showDrawer(tag, text) {
+    drawerTag.textContent = tag || "Canlı Akış";
+    if (typeof text === "string") replyText.textContent = text;
+    drawer.classList.add("open");
+    resizePanel(true);
+  }
+
+  function hideDrawer() {
+    if (pendingPilotApproval || pendingAcpApproval) return;
+    drawer.classList.remove("open");
+    resizePanel(false);
+  }
+
+  function setStatus(text, tone = "") {
+    subStatus.textContent = text;
+    subStatus.className = "sub-status" + (tone ? " " + tone : "");
+    subDot.className = "sub-dot" + (tone ? " " + tone : "");
+  }
+
+  function speakText(text) {
+    if (!ttsEnabled || !text) {
+      scheduleHandsFreeResume(480);
+      return;
+    }
+    isSpeaking = true;
+    clearTimeout(resumeTimer);
+    window.webkit?.messageHandlers?.voiceControl?.postMessage({ action: "speak", text: String(text) });
+  }
+
+  function scheduleHandsFreeResume(delayMs = 380) {
+    clearTimeout(resumeTimer);
+    if (!handsFree) return;
+    resumeTimer = setTimeout(() => {
+      if (!handsFree || isSpeaking || pilotRunning || agentRunning || pendingPilotApproval || pendingAcpApproval) return;
+      if (voiceState === "listening") return;
+      window.webkit?.messageHandlers?.voiceControl?.postMessage("start");
+    }, delayMs);
+  }
+
+  function syncVisualState() {
+    capsule.classList.toggle("listening", voiceState === "listening");
+    capsule.classList.toggle("pilot-busy", pilotRunning);
+    capsule.classList.toggle("busy", agentRunning);
+    hfBtn?.classList.toggle("active", handsFree);
+    wakeBtn?.classList.toggle("active", wakeWordOnly);
+    pilotBtn?.classList.toggle("active", pilotEnabled || pilotRunning);
+    stopBtn.style.display = (pilotRunning || agentRunning) ? "grid" : "none";
+  }
+
+  dragBar.addEventListener("mousedown", (e) => {
+    if (e.target.closest("button, input")) return;
+    window.webkit?.messageHandlers?.liveControl?.postMessage("drag");
+  });
+
+  hfBtn?.addEventListener("click", () => {
+    handsFree = !handsFree;
+    syncVisualState();
+    if (handsFree) {
+      scheduleHandsFreeResume(150);
+    } else {
+      clearTimeout(resumeTimer);
+      if (voiceState === "listening") window.webkit?.messageHandlers?.voiceControl?.postMessage("stop");
+      setStatus("Eller serbest kapalı");
+    }
+  });
+
+  wakeBtn?.addEventListener("click", () => {
+    wakeWordOnly = !wakeWordOnly;
+    wakeAwakeUntil = 0;
+    syncVisualState();
+    if (wakeWordOnly) {
+      handsFree = true;
+      syncVisualState();
+      setStatus("Uyanma kelimesi: Korteks / Jarvis", "accent");
+      scheduleHandsFreeResume(150);
+    } else {
+      setStatus("Serbest dinleme açık");
+    }
+  });
+
+  orbBtn.addEventListener("click", () => {
+    clearTimeout(resumeTimer);
+    if (voiceState === "listening") {
+      handsFree = false;
+      syncVisualState();
+      window.webkit?.messageHandlers?.voiceControl?.postMessage("stop");
+    } else {
+      handsFree = true;
+      syncVisualState();
+      window.webkit?.messageHandlers?.voiceControl?.postMessage("start");
+    }
+  });
+
+  expandBtn.addEventListener("click", () => {
+    window.webkit?.messageHandlers?.liveControl?.postMessage("exit");
+  });
+
+  hideDrawerBtn.addEventListener("click", hideDrawer);
+
+  pilotBtn.addEventListener("click", async () => {
+    const next = !pilotEnabled;
+    try {
+      const resp = await fetch("/api/pilot/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        setStatus("API anahtarı gerekli", "danger");
+        showDrawer("API Gerekli", data.error || "Önce Ayarlar'dan ücretsiz bir API anahtarı ekle.");
+        return;
+      }
+      if (data.pilot) applyPilotStatus(data.pilot);
+      if (next && voiceState !== "listening") {
+        handsFree = true;
+        syncVisualState();
+        window.webkit?.messageHandlers?.voiceControl?.postMessage("start");
+      } else if (!next && voiceState === "listening") {
+        window.webkit?.messageHandlers?.voiceControl?.postMessage("stop");
+      }
+    } catch {}
+  });
+
+  stopBtn.addEventListener("click", async () => {
+    if (pilotRunning) {
+      await fetch("/api/pilot/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Live kapsülden durduruldu" }),
+      }).catch(() => {});
+    }
+    window.webkit?.messageHandlers?.voiceControl?.postMessage("stopSpeak");
+  });
+
+  async function submitPrompt(raw, fromVoice = false) {
+    let prompt = (raw || "").trim();
+    if (!prompt) return;
+    clearTimeout(resumeTimer);
+    liveInput.value = "";
+    approvalHost.innerHTML = "";
+
+    if (fromVoice && wakeWordOnly) {
+      const wakeRe = /\b(?:hey\s+|selam\s+)?(?:korteks|cortex|jarvis|carvis)\b[,:\s]*/i;
+      const now = Date.now();
+      if (wakeRe.test(prompt)) {
+        prompt = prompt.replace(wakeRe, "").trim();
+        wakeAwakeUntil = now + 12000;
+        if (!prompt) {
+          setStatus("Dinliyorum…", "ok");
+          speakText("Dinliyorum.");
+          return;
+        }
+      } else if (now > wakeAwakeUntil) {
+        setStatus("Uyanma bekleniyor ('Korteks')");
+        scheduleHandsFreeResume(200);
+        return;
+      } else {
+        wakeAwakeUntil = now + 12000;
+      }
+    }
+
+    const lowCmd = prompt.toLowerCase().replace(/[.,!?]+$/g, "").trim();
+    if (["bekle", "sus", "dinlemeyi kapat", "sessiz ol", "uyku modu"].includes(lowCmd)) {
+      handsFree = false;
+      syncVisualState();
+      window.webkit?.messageHandlers?.voiceControl?.postMessage("stop");
+      window.webkit?.messageHandlers?.voiceControl?.postMessage("stopSpeak");
+      setStatus("Dinleme duraklatıldı");
+      return;
+    }
+
+    agentRunning = !pilotEnabled;
+    syncVisualState();
+    setStatus(pilotEnabled ? "Pilot planlıyor…" : "Yanıtlanıyor…", "accent");
+
+    try {
+      const resp = await fetch("/api/live/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, pilot: pilotEnabled }),
+      });
+      const data = await resp.json();
+      agentRunning = false;
+      syncVisualState();
+
+      if (!data.ok) {
+        setStatus("Uyarı", "danger");
+        showDrawer("Uyarı", data.error || data.message || "Komut çalıştırılamadı.");
+        if (data.needsApiKey) {
+          approvalHost.innerHTML = `<div class="approval">
+            <div class="approval-title">Ücretsiz API Anahtarı Gerekli</div>
+            <div class="approval-detail">Ana pencerede Ayarlar → Live & Pilot Hızlı API alanından Gemini, Groq veya NVIDIA anahtarını ekle.</div>
+            <div class="approval-btns">
+              <button class="ap-btn allow" id="goSettingsBtn">Ayarlara Git</button>
+            </div>
+          </div>`;
+          const b = document.getElementById("goSettingsBtn");
+          if (b) b.onclick = () => window.webkit?.messageHandlers?.liveControl?.postMessage("exit");
+        } else if (data.needsAccessibility) {
+          approvalHost.innerHTML = `<div class="approval">
+            <div class="approval-title">Erişilebilirlik İzni Gerekli</div>
+            <div class="approval-detail">Sistem Ayarları → Erişilebilirlik sekmesi açıldı. Listede Korteks'i aktif et.</div>
+            <div class="approval-btns">
+              <button class="ap-btn allow" id="openAxBtn">Erişilebilirlik Ayarını Aç</button>
+            </div>
+          </div>`;
+          const b = document.getElementById("openAxBtn");
+          if (b) b.onclick = () => window.webkit?.messageHandlers?.liveControl?.postMessage("openAccessibility");
+        } else if (data.needsScreenRecording) {
+          approvalHost.innerHTML = `<div class="approval">
+            <div class="approval-title">Ekran Kaydı İzni Gerekli</div>
+            <div class="approval-detail">Sistem Ayarları → Ekran Kaydı sekmesi açıldı. Listede Korteks'i aktif et.</div>
+            <div class="approval-btns">
+              <button class="ap-btn allow" id="openSrBtn">Ekran Kaydı Ayarını Aç</button>
+            </div>
+          </div>`;
+          const b = document.getElementById("openSrBtn");
+          if (b) b.onclick = () => window.webkit?.messageHandlers?.liveControl?.postMessage("openScreenRecording");
+        }
+        return;
+      }
+
+      if (data.route === "instant") {
+        setStatus("Anlık komut", "ok");
+        showDrawer("Anlık Komut", data.reply || "Tamamlandı.");
+        speakText(data.reply || "");
+        return;
+      }
+      if (data.route === "memory") {
+        setStatus("Canlı hafıza", "ok");
+        showDrawer("Hafıza", data.reply || "Kaydedildi.");
+        speakText(data.reply || "");
+        return;
+      }
+      if (data.route === "vision") {
+        setStatus("Ekran analizi", "ok");
+        showDrawer("Ekran Görüşü", data.reply || "Tamamlandı.");
+        speakText(data.reply || "");
+        return;
+      }
+      if (data.route === "quick_chat") {
+        setStatus("Tamamlandı", "ok");
+        showDrawer("Korteks", data.reply || "");
+        speakText(data.reply || "");
+        return;
+      }
+      if (data.route === "pilot_toggle") {
+        if (data.pilot) applyPilotStatus(data.pilot);
+        showDrawer("Pilot", data.reply || "");
+        speakText(data.reply || "");
+        return;
+      }
+      if (data.route === "pilot") {
+        setStatus("Pilot çalışıyor · ESC×2", "accent");
+        showDrawer("Pilot", `Görev: ${prompt}`);
+      }
+    } catch (err) {
+      agentRunning = false;
+      syncVisualState();
+      setStatus("Bağlantı hatası", "danger");
+      showDrawer("Hata", String(err));
+    }
+  }
+
+  liveInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitPrompt(liveInput.value, false);
+    } else if (e.key === "Escape") {
+      hideDrawer();
+    }
+  });
+
+  function renderApprovals() {
+    approvalHost.innerHTML = "";
+    if (pendingPilotApproval) {
+      const req = pendingPilotApproval;
+      const box = document.createElement("div");
+      box.className = "approval";
+      box.innerHTML = `
+        <div class="approval-title">${req.title || "Pilot Onayı"}</div>
+        <div class="approval-detail"></div>
+        <div class="approval-btns">
+          <button class="ap-btn allow" id="pAllow">Onayla</button>
+          <button class="ap-btn deny" id="pDeny">Reddet</button>
+        </div>`;
+      box.querySelector(".approval-detail").textContent = req.detail || "";
+      box.querySelector("#pAllow").onclick = () => resolvePilotApproval(req.id, true);
+      box.querySelector("#pDeny").onclick = () => resolvePilotApproval(req.id, false);
+      approvalHost.appendChild(box);
+      showDrawer("Pilot Onayı", replyText.textContent || "Riskli aksiyon için onay bekleniyor.");
+    }
+  }
+
+  async function resolvePilotApproval(id, allow) {
+    await fetch("/api/pilot/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, allow }),
+    }).catch(() => {});
+    pendingPilotApproval = null;
+    renderApprovals();
+  }
+
+  function applyPilotStatus(p) {
+    if (!p) return;
+    pilotEnabled = !!p.enabled;
+    pilotRunning = !!p.running;
+    pendingPilotApproval = p.pendingApproval || null;
+    syncVisualState();
+    renderApprovals();
+    if (pilotRunning) {
+      setStatus(`Pilot · Adım ${p.step || 0} · ESC×2`, "accent");
+    } else if (p.status === "done" && p.summary) {
+      setStatus("Pilot tamamlandı", "ok");
+      showDrawer("Pilot Özeti", p.summary);
+      if (!ttsEnabled) scheduleHandsFreeResume(500);
+    } else if (p.status === "stopped" && p.summary) {
+      setStatus("Pilot durduruldu", "accent");
+      showDrawer("Pilot", p.summary);
+      if (!ttsEnabled) scheduleHandsFreeResume(500);
+    } else if (pilotEnabled) {
+      setStatus("Pilot hazır · Dinliyor", "accent");
+      scheduleHandsFreeResume(350);
+    } else {
+      setStatus("Hazır");
+    }
+  }
+
+  window.__jarvisVoiceState = (st) => {
+    voiceState = st || "idle";
+    syncVisualState();
+    if (voiceState === "listening") {
+      setStatus(
+        wakeWordOnly ? "Uyanma bekleniyor ('Korteks')" : (pilotEnabled ? "Dinliyor (Pilot)…" : "Dinliyor…"),
+        "accent"
+      );
+    } else if (!pilotRunning && !agentRunning) {
+      setStatus(pilotEnabled ? "Pilot hazır" : "Hazır", pilotEnabled ? "accent" : "");
+    }
+  };
+  window.__jarvisVoiceTranscript = (txt) => { liveInput.value = txt || ""; };
+  window.__jarvisVoiceAutoSend = (txt) => { submitPrompt(txt, true); };
+  window.__jarvisVoiceLevel = (rms) => {
+    const lvl = Math.min(0.45, (Number(rms) || 0) * 0.60);
+    orbRing.style.transform = `scale(${(1 + lvl).toFixed(3)})`;
+    orbCore.style.transform = `scale(${(1 + lvl * 0.42).toFixed(3)})`;
+    orbAura.style.transform = `scale(${(1 + lvl * 1.15).toFixed(3)})`;
+  };
+  window.__jarvisVoiceError = (msg) => {
+    setStatus("Ses hatası", "danger");
+    showDrawer("Ses", msg);
+  };
+  window.__jarvisTtsDone = () => {
+    isSpeaking = false;
+    scheduleHandsFreeResume(360);
+  };
+  window.__jarvisLiveEntered = () => {
+    isSpeaking = false;
+    if (handsFree) scheduleHandsFreeResume(320);
+  };
+
+  async function init() {
+    try {
+      const [stResp, pResp] = await Promise.all([fetch("/api/state"), fetch("/api/pilot/status")]);
+      const st = await stResp.json();
+      const s = st.settings || {};
+      if (s.bgColor) document.documentElement.style.setProperty("--bg", s.bgColor);
+      if (s.accentColor) {
+        document.documentElement.style.setProperty("--accent", s.accentColor);
+        document.documentElement.style.setProperty("--accent-soft", `color-mix(in srgb, ${s.accentColor} 22%, transparent)`);
+        window.webkit?.messageHandlers?.liveControl?.postMessage({ action: "setAccent", hex: s.accentColor });
+      }
+      if (s.inkColor) document.documentElement.style.setProperty("--ink", s.inkColor);
+      ttsEnabled = s.ttsEnabled !== false;
+      const pData = await pResp.json();
+      if (pData.pilot) applyPilotStatus(pData.pilot);
+    } catch {}
+
+    const es = new EventSource("/api/events");
+    es.addEventListener("pilot_status", (e) => { try { applyPilotStatus(JSON.parse(e.data)); } catch {} });
+    es.addEventListener("pilot_approval", (e) => {
+      try { pendingPilotApproval = JSON.parse(e.data); renderApprovals(); } catch {}
+    });
+    es.addEventListener("live_speak", (e) => {
+      try { const d = JSON.parse(e.data); if (d.text) speakText(d.text); } catch {}
+    });
+
+    if (handsFree) scheduleHandsFreeResume(380);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
