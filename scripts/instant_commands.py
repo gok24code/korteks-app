@@ -25,6 +25,8 @@ APP_ALIASES: Dict[str, str] = {
     "arc": "Arc",
     "brave": "Brave Browser",
     "spotify": "Spotify",
+    "apple music": "Music",
+    "apple müzik": "Music",
     "müzik": "Music",
     "music": "Music",
     "terminal": "Terminal",
@@ -217,7 +219,19 @@ def try_instant_command(
         )
         return {"handled": True, "action": "media_prev", "reply": "Önceki parçaya dönüldü."}
 
-    # 4. Screen lock
+    # 4. Window control (minimize / hide all / show desktop) & Screen lock
+    if re.search(r"(bütün|tüm|hepsini).*(minimize|küçült|kucult|gizle|kapat)|masaüstünü göster|masaustunu goster|hide all|minimize all", text):
+        _osascript(
+            'tell application "System Events"\n'
+            '  set visible of every process whose visible is true and name is not "Korteks" and name is not "Finder" to false\n'
+            'end tell'
+        )
+        return {"handled": True, "action": "hide_all_windows", "reply": "Tüm pencereler gizlendi."}
+
+    if re.search(r"^(pencereyi küçült|pencereyi kucult|bunu küçült|minimize window|minimize)$", text):
+        _osascript('tell application "System Events" to keystroke "m" using command down')
+        return {"handled": True, "action": "minimize_window", "reply": "Aktif pencere küçültüldü."}
+
     if re.search(r"^(ekranı kilitle|ekrani kilitle|bilgisayarı kilitle|lock screen|lock mac)$", text):
         subprocess.Popen(
             ["/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession", "-suspend"]

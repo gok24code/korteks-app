@@ -58,8 +58,9 @@ _NUM_RE = re.compile(r"#(\d+)")
 
 def parse_pilot_line(line: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     clean = (line or "").strip().strip("`").strip()
-    if not clean or clean.startswith(("//", "#", "-", "*")):
-        clean = re.sub(r"^[-*]\s+", "", clean)
+    clean = re.sub(r"^(?:\d+[.)]\s*|[-*•]\s+)", "", clean)
+    if not clean or clean.startswith(("//", "#", "```")):
+        return None
     m = _CMD_RE.match(clean)
     if not m:
         return None
@@ -571,13 +572,24 @@ class PilotEngine:
                 f'Bu ekran görüntüsünde "{redact(description)}" elemanının merkez koordinatını '
                 f'0 ile 1000 arası normalize JSON olarak ver. YALNIZCA tek satır JSON yaz: {{"x": 500, "y": 500}}'
             )
-            q = stream_fast_lines(self._keystore, "", prompt, image_path=img_path, max_tokens=60)
+            q = stream_fast_lines(self._keystore, "", prompt, image_path=img_path, max_tokens=120)
             chunks: List[str] = []
+            api_err = ""
             while True:
                 ln = q.get(timeout=20.0)
                 if ln is None:
                     break
+                if ln.startswith("__ERROR__:"):
+                    api_err = ln[len("__ERROR__:") :]
+                    continue
                 chunks.append(ln)
+            if not chunks and api_err:
+                q2 = self._warm.stream_turn(prompt, model=FAST_PILOT_MODEL, image_path=img_path, raw_prompt=True)
+                while True:
+                    ln2 = q2.get(timeout=25.0)
+                    if ln2 is None:
+                        break
+                    chunks.append(ln2)
             joined = " ".join(chunks)
             m = re.search(r'"x"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(\d+(?:\.\d+)?)', joined)
             if m:
@@ -609,14 +621,26 @@ class PilotEngine:
                 f"Kullanıcının ekran görüntüsüne bakarak şu soruyu Türkçe, çok kısa ve doğrudan (en fazla 3 cümle) yanıtla.\n"
                 f"Soru: {redact(question)}"
             )
-            q = stream_fast_lines(self._keystore, "", prompt, image_path=img_path, max_tokens=220)
+            q = stream_fast_lines(self._keystore, "", prompt, image_path=img_path, max_tokens=280)
             lines: List[str] = []
+            api_err = ""
             while True:
                 ln = q.get(timeout=22.0)
                 if ln is None:
                     break
+                if ln.startswith("__ERROR__:"):
+                    api_err = ln[len("__ERROR__:") :]
+                    continue
                 lines.append(ln)
-            reply = "\n".join(lines).strip() or "Ekran görüntüsü analiz edilemedi."
+            # If the free vision API returned a transient 503/429/410, seamlessly fall back to warm agy vision!
+            if not lines and api_err:
+                q2 = self._warm.stream_turn(prompt, model=FAST_PILOT_MODEL, image_path=img_path, raw_prompt=True)
+                while True:
+                    ln2 = q2.get(timeout=28.0)
+                    if ln2 is None:
+                        break
+                    lines.append(ln2)
+            reply = "\n".join(lines).strip() or (api_err or "Ekran görüntüsü analiz edilemedi.")
             self._activity.record("vision", f"Ekran analizi: {question[:64]}", reply[:260], source="live")
             return {"ok": True, "reply": reply}
         except Exception as exc:
@@ -636,8 +660,9 @@ class PilotEngine:
             "Sen Korteks (Jarvis) — Toyguç'un macOS sesli asistanısın. "
             "Türkçe, samimi, çok kısa ve doğrudan (en fazla 2-3 cümle, gereksiz giriş olmadan) yanıt ver."
         )
-        q = stream_fast_lines(self._keystore, sys_p, redact(prompt), max_tokens=220)
+        q = stream_fast_lines(self._keystore, sys_p, redact(prompt), max_tokens=280)
         lines: List[str] = []
+        api_err = ""
         while True:
             try:
                 ln = q.get(timeout=20.0)
@@ -645,12 +670,25 @@ class PilotEngine:
                 break
             if ln is None:
                 break
+            if ln.startswith("__ERROR__:"):
+                api_err = ln[len("__ERROR__:") :]
+                continue
             lines.append(ln)
+        if not lines and api_err:
+            q2 = self._warm.stream_turn(f"{sys_p}\n\n{redact(prompt)}", model=FAST_PILOT_MODEL, raw_prompt=True)
+            while True:
+                try:
+                    ln2 = q2.get(timeout=22.0)
+                except queue.Empty:
+                    break
+                if ln2 is None:
+                    break
+                lines.append(ln2)
         reply = "\n".join(lines).strip()
         if reply.startswith('done "') and reply.endswith('"'):
             reply = reply[6:-1]
         if not reply:
-            return {"ok": False, "error": "API yanıt vermedi."}
+            return {"ok": False, "error": api_err or "API yanıt vermedi."}
         self._activity.record("live", redact(prompt)[:80], reply[:240], source="live")
         return {"ok": True, "reply": reply}
 
@@ -740,16 +778,18 @@ class PilotEngine:
                     elements_list = list(screen.get("elements") or [])
 
                     prompt_text = self._build_screen_prompt(goal, screen, history)
-                    line_q = stream_fast_lines(self._keystore, PILOT_SYSTEM_PROMPT, prompt_text, max_tokens=200)
+                    line_q = stream_fast_lines(self._keystore, PILOT_SYSTEM_PROMPT, prompt_text, max_tokens=512)
 
                     finished_goal = False
                     got_any_cmd = False
                     opened_new_window = False
+                    raw_unparsed: List[str] = []
+                    api_err = ""
 
                     # Stream & execute commands line-by-line as they arrive!
                     while True:
                         try:
-                            raw_line = line_q.get(timeout=30.0)
+                            raw_line = line_q.get(timeout=25.0)
                         except queue.Empty:
                             final_summary = "Pilot yanıtı zaman aşımına uğradı."
                             success = False
@@ -757,7 +797,16 @@ class PilotEngine:
                             break
 
                         if raw_line is None:
+                            # If fast API errored with zero commands, retry seamlessly via warm agy acp
+                            if not got_any_cmd and api_err:
+                                line_q = self._warm.stream_turn(prompt_text, model=fast_model)
+                                api_err = ""
+                                continue
                             break
+
+                        if raw_line.startswith("__ERROR__:"):
+                            api_err = raw_line[len("__ERROR__:") :]
+                            continue
 
                         if self._stop_event.is_set():
                             final_summary = self._stop_reason or "Pilot durduruldu."
@@ -770,6 +819,7 @@ class PilotEngine:
 
                         parsed = parse_pilot_line(raw_line)
                         if parsed is None:
+                            raw_unparsed.append(raw_line.strip())
                             continue
                         got_any_cmd = True
                         verb, args = parsed
@@ -838,6 +888,24 @@ class PilotEngine:
                             {"visible": True, "status": "working", "step": step_no, "label": step_label[:42]},
                         )
 
+                        if verb == "open":
+                            raw_app = str(args.get("text") or "").strip()
+                            alias_map = {
+                                "apple music": "Music",
+                                "apple müzik": "Music",
+                                "müzik": "Music",
+                                "hesap makinesi": "Calculator",
+                                "sistem ayarları": "System Settings",
+                                "ayarlar": "System Settings",
+                                "chrome": "Google Chrome",
+                                "vscode": "Visual Studio Code",
+                                "vs code": "Visual Studio Code",
+                                "notlar": "Notes",
+                                "takvim": "Calendar",
+                                "mesajlar": "Messages",
+                            }
+                            args["text"] = alias_map.get(raw_app.lower(), raw_app)
+
                         if verb == "wait":
                             time.sleep(float(args.get("ms", 500)) / 1000.0)
                             res = {"ok": True}
@@ -861,7 +929,10 @@ class PilotEngine:
                     if finished_goal:
                         break
                     if not got_any_cmd:
-                        final_summary = "Pilot uygulanabilir bir adım bulamadı."
+                        if raw_unparsed:
+                            final_summary = " ".join(raw_unparsed)[:180]
+                        else:
+                            final_summary = api_err or "Pilot uygulanabilir bir adım bulamadı."
                         success = False
                         break
                     time.sleep(0.25)

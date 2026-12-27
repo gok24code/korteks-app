@@ -14,7 +14,9 @@ import base64
 import json
 import os
 import queue
+import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -33,7 +35,7 @@ PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
     },
     "nvidia": {
         "label": "NVIDIA NIM (build.nvidia.com — Ücretsiz)",
-        "model": "meta/llama-3.3-70b-instruct",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "base": "https://integrate.api.nvidia.com/v1/chat/completions",
     },
     "openrouter": {
@@ -173,9 +175,9 @@ def _stream_gemini(
             err_body = exc.read().decode("utf-8", errors="ignore")[:180]
         except Exception:
             pass
-        out_q.put(f'done "API hatası ({exc.code}): {err_body or exc.reason}"')
+        out_q.put(f"__ERROR__:API hatası ({exc.code}): {err_body or exc.reason}")
     except Exception as exc:
-        out_q.put(f'done "Bağlantı hatası: {exc}"')
+        out_q.put(f"__ERROR__:Bağlantı hatası: {exc}")
     finally:
         if buf.strip():
             out_q.put(buf)
@@ -190,7 +192,7 @@ def _stream_openai_compat(
     user_text: str,
     image_path: Optional[str],
     out_q: queue.Queue[Optional[str]],
-    max_tokens: int = 240,
+    max_tokens: int = 600,
 ) -> None:
     messages: List[Dict[str, Any]] = []
     if system_prompt:
@@ -210,61 +212,100 @@ def _stream_openai_compat(
     else:
         messages.append({"role": "user", "content": user_text})
 
-    body = {
+    body: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": 0.1,
-        "max_tokens": max_tokens,
+        "max_tokens": max(max_tokens, 512),
         "stream": True,
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "HTTP-Referer": "https://korteks.local",
-            "X-Title": "Korteks Live",
-        },
-        method="POST",
-    )
+    # Disable slow chain-of-thought reasoning on NVIDIA Nemotron / Qwen models for sub-second Pilot speed
+    if "integrate.api.nvidia.com" in url:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+
+    raw_body = json.dumps(body).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "HTTP-Referer": "https://korteks.local",
+        "X-Title": "Korteks Live",
+    }
+
     buf = ""
-    try:
-        with urllib.request.urlopen(req, timeout=22) as resp:
-            for raw in resp:
-                line = raw.decode("utf-8", errors="ignore").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload_str = line[5:].strip()
-                if not payload_str or payload_str == "[DONE]":
-                    continue
-                try:
-                    obj = json.loads(payload_str)
-                except Exception:
-                    continue
-                choices = obj.get("choices") or []
-                if not choices:
-                    continue
-                delta = ((choices[0].get("delta") or {}).get("content")) or ""
-                if delta:
-                    buf += delta
-                    while "\n" in buf:
-                        ln, buf = buf.split("\n", 1)
-                        if ln.strip():
-                            out_q.put(ln)
-    except urllib.error.HTTPError as exc:
-        err_body = ""
+    in_think = False
+    last_err = ""
+    for attempt in range(2):
+        req = urllib.request.Request(url, data=raw_body, headers=headers, method="POST")
         try:
-            err_body = exc.read().decode("utf-8", errors="ignore")[:180]
-        except Exception:
-            pass
-        out_q.put(f'done "API hatası ({exc.code}): {err_body or exc.reason}"')
-    except Exception as exc:
-        out_q.put(f'done "Bağlantı hatası: {exc}"')
-    finally:
-        if buf.strip():
-            out_q.put(buf)
-        out_q.put(None)
+            with urllib.request.urlopen(req, timeout=22) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload_str = line[5:].strip()
+                    if not payload_str or payload_str == "[DONE]":
+                        continue
+                    try:
+                        obj = json.loads(payload_str)
+                    except Exception:
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = ((choices[0].get("delta") or {}).get("content")) or ""
+                    if not delta:
+                        continue
+                    buf += delta
+                    # Strip any <think>...</think> blocks emitted inline
+                    while True:
+                        if in_think:
+                            end_idx = buf.find("</think>")
+                            if end_idx == -1:
+                                buf = ""
+                                break
+                            buf = buf[end_idx + 8 :]
+                            in_think = False
+                        start_idx = buf.find("<think>")
+                        if start_idx != -1:
+                            before = buf[:start_idx]
+                            buf = buf[start_idx + 7 :]
+                            in_think = True
+                            if before.strip():
+                                for ln in before.splitlines():
+                                    if ln.strip():
+                                        out_q.put(ln)
+                        else:
+                            break
+                    if not in_think:
+                        while "\n" in buf:
+                            ln, buf = buf.split("\n", 1)
+                            if ln.strip():
+                                out_q.put(ln)
+            last_err = ""
+            break
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")[:180]
+            except Exception:
+                pass
+            last_err = f"API hatası ({exc.code}): {err_body or exc.reason}"
+            if exc.code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(0.75)
+                continue
+            break
+        except Exception as exc:
+            last_err = f"Bağlantı hatası: {exc}"
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            break
+
+    if last_err:
+        out_q.put(f"__ERROR__:{last_err}")
+    elif buf.strip() and not in_think:
+        out_q.put(buf)
+    out_q.put(None)
 
 
 def stream_fast_lines(
